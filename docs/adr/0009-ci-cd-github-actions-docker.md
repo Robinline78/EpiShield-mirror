@@ -1,6 +1,6 @@
 # ADR-0009 : CI/CD avec GitHub Actions et Docker
 
-- **Statut :** Proposé
+- **Statut :** Accepté
 - **Date :** 2026-11-19
 
 ## Contexte
@@ -9,7 +9,7 @@ Le cahier des charges impose : lint, tests et build à chaque pull request, fusi
 
 ## Décision
 
-- **GitHub Actions** pour la CI : lint, tests et build de l'agent (Go) et du serveur + dashboard (TypeScript) à chaque PR.
+- **GitHub Actions** pour la CI : lint, tests et build de l'agent et du serveur (Go) et du dashboard (TypeScript) à chaque PR.
 - **Protection de `main`** : fusion impossible si la CI échoue ou sans relecture.
 - **Docker Compose** pour lancer serveur, base et dashboard en local comme en déploiement.
 - Le binaire de l'agent est publié comme **artefact de CI**, puis attaché aux versions taguées.

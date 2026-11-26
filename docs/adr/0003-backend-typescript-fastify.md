@@ -1,6 +1,6 @@
 # ADR-0003 : Backend en TypeScript avec Fastify
 
-- **Statut :** Proposé
+- **Statut :** Remplacé
 - **Date :** 2026-11-19
 
 ## Contexte
