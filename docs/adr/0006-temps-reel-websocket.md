@@ -1,6 +1,6 @@
 # ADR-0006 : Temps réel via WebSocket
 
-- **Statut :** Proposé
+- **Statut :** Accepté
 - **Date :** 2026-11-19
 
 ## Contexte
