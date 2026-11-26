@@ -31,6 +31,20 @@ services:
       db:
         condition: service_healthy
 
+  agent:
+    build: ./agent
+    profiles: ["agent"]
+    restart: unless-stopped
+    environment:
+      EPISHIELD_SERVER_URL: http://server:8080
+      EPISHIELD_PAIRING_TOKEN: ${EPISHIELD_PAIRING_TOKEN:-}
+    volumes:
+      - agent-cache:/var/lib/epishield
+      - /proc:/host/proc:ro
+      - /run/udev:/run/udev:ro
+      - ./agent/watched:/watched
+    depends_on:
+      - server
 
 volumes:
   db-data:
