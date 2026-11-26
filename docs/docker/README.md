@@ -1,0 +1,308 @@
+# Docker — EpiShield
+
+Cette documentation explique comment lancer EpiShield en local avec Docker Compose, comment les images sont construites et comment résoudre les problèmes courants.
+
+Choix d'architecture liés : [ADR-0002](../adr/0002-agent-en-go.md) (agent Go), [ADR-0003](../adr/0003-backend-go.md) (backend Go), [ADR-0004](../adr/0004-base-postgresql.md) (PostgreSQL), [ADR-0007](../adr/0007-communication-agent-serveur.md) (communication agent ↔ serveur), [ADR-0009](../adr/0009-ci-cd-github-actions-docker.md) (CI/CD et Docker).
+
+## Sommaire
+
+- [Prérequis](#prérequis)
+- [Démarrage rapide](#démarrage-rapide)
+- [Fichiers](#fichiers)
+- [Architecture](#architecture)
+- [Configuration (`.env`)](#configuration-env)
+- [Services](#services)
+- [Images Docker](#images-docker)
+- [Volumes et données](#volumes-et-données)
+- [Commandes utiles](#commandes-utiles)
+- [Dépannage](#dépannage)
+- [Limites actuelles](#limites-actuelles)
+
+## Prérequis
+
+- Docker Engine 24+ avec le plugin Compose v2 (commande `docker compose`, sans tiret).
+- Sous Windows : Docker Desktop avec l'intégration WSL 2 activée, ou Docker installé directement dans la distribution WSL.
+- Le port `8080` (API) et le port `5432` (PostgreSQL) doivent être libres sur la machine.
+
+Vérifier l'installation :
+
+```sh
+docker --version
+docker compose version
+```
+
+## Démarrage rapide
+
+```sh
+cp .env.example .env
+```
+
+Modifier ensuite `.env` : au minimum `POSTGRES_PASSWORD` et `JWT_SECRET`. Un secret aléatoire peut être généré avec :
+
+```sh
+openssl rand -base64 48
+```
+
+Puis lancer :
+
+```sh
+docker compose up -d --build
+```
+
+| Commande | Ce qui démarre |
+|---|---|
+| `docker compose up -d --build` | Base + serveur |
+| `docker compose --profile agent up -d --build` | Base + serveur + agent de dev |
+| `docker compose up -d db` | Base seule |
+
+L'API répond sur <http://localhost:8080>.
+
+> Tant que le code Go n'existe pas dans `server/` et `agent/`, seul `docker compose up -d db` fonctionne : la construction des images échoue faute de `go.mod`.
+
+## Fichiers
+
+| Fichier | Rôle | Versionné |
+|---|---|---|
+| `docker-compose.yml` | Définition des services, volumes et dépendances | Oui |
+| `.env.example` | Modèle des variables d'environnement | Oui |
+| `.env` | Valeurs réelles (mots de passe, secrets) | **Non** (`.gitignore`) |
+| `server/Dockerfile` | Construction de l'image du serveur | Oui |
+| `agent/Dockerfile` | Construction de l'image de dev de l'agent | Oui |
+| `server/.dockerignore`, `agent/.dockerignore` | Fichiers exclus du contexte de build | Oui |
+
+## Architecture
+
+```
+                 Machine hôte
+ ┌───────────────────────────────────────────────────┐
+ │                                                   │
+ │  localhost:8080            127.0.0.1:5432         │
+ │        │                          │               │
+ │  ┌─────┼──────── réseau Docker ───┼────────────┐  │
+ │  │     ▼                          ▼            │  │
+ │  │ ┌────────┐  DATABASE_URL  ┌────────┐        │  │
+ │  │ │ server │ ─────────────► │   db   │        │  │
+ │  │ └────────┘                └────────┘        │  │
+ │  │     ▲                          │            │  │
+ │  │     │ HTTP                     ▼            │  │
+ │  │ ┌────────┐                [db-data]         │  │
+ │  │ │ agent  │ (profil agent)                   │  │
+ │  │ └────────┘                                  │  │
+ │  │     │                                       │  │
+ │  │     ▼                                       │  │
+ │  │ [agent-cache]                               │  │
+ │  └─────────────────────────────────────────────┘  │
+ └───────────────────────────────────────────────────┘
+```
+
+Compose crée un réseau privé pour le projet. Chaque service y est joignable par son nom : le serveur contacte la base sur `db:5432`, l'agent contacte le serveur sur `server:8080`. Depuis la machine hôte, on passe par `localhost`.
+
+Ordre de démarrage :
+
+1. `db` démarre et son healthcheck passe à l'état `healthy`.
+2. `server` démarre seulement à ce moment-là.
+3. `agent` (si le profil est activé) démarre après `server`.
+
+## Configuration (`.env`)
+
+Compose lit automatiquement le fichier `.env` à la racine du projet et remplace les `${...}` du `docker-compose.yml`.
+
+| Variable | Défaut | Obligatoire | Utilisée par | Description |
+|---|---|---|---|---|
+| `POSTGRES_DB` | `epishield` | Non | db, server | Nom de la base |
+| `POSTGRES_USER` | `epishield` | Non | db, server | Utilisateur PostgreSQL |
+| `POSTGRES_PASSWORD` | — | **Oui** | db, server | Mot de passe PostgreSQL |
+| `JWT_SECRET` | — | **Oui** | server | Clé de signature des JWT de session ([ADR-0008](../adr/0008-authentification.md)) |
+| `EPISHIELD_PAIRING_TOKEN` | vide | Non | agent | Jeton d'appairage à usage unique ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
+
+Syntaxes utilisées :
+
+- `${VAR:-defaut}` : valeur de `.env`, sinon `defaut`.
+- `${VAR:?message}` : Compose refuse de démarrer et affiche `message` si la variable est absente ou vide.
+- `$${VAR}` : le `$` est échappé ; la variable est lue dans le conteneur, pas par Compose.
+
+Variables passées au serveur (à lire dans le code Go) :
+
+| Variable | Valeur |
+|---|---|
+| `DATABASE_URL` | `postgres://<user>:<password>@db:5432/<db>?sslmode=disable` |
+| `JWT_SECRET` | Valeur de `.env` |
+| `LISTEN_ADDR` | `:8080` |
+
+Variables passées à l'agent :
+
+| Variable | Valeur |
+|---|---|
+| `EPISHIELD_SERVER_URL` | `http://server:8080` |
+| `EPISHIELD_PAIRING_TOKEN` | Valeur de `.env` |
+
+> Le mot de passe est inséré tel quel dans `DATABASE_URL`. Éviter les caractères `@`, `:`, `/`, `?` et `#`, ou les encoder (`%40` pour `@`, etc.).
+
+## Services
+
+### `db` — PostgreSQL
+
+| Clé | Valeur | Explication |
+|---|---|---|
+| `image` | `postgres:17-alpine` | Image officielle PostgreSQL 17, variante légère |
+| `restart` | `unless-stopped` | Redémarre en cas de crash, sauf arrêt manuel |
+| `volumes` | `db-data:/var/lib/postgresql/data` | Données persistantes |
+| `ports` | `127.0.0.1:5432:5432` | Accessible depuis la machine hôte uniquement, pas depuis le réseau |
+| `healthcheck` | `pg_isready` toutes les 5 s, 10 essais | Indique quand la base accepte les connexions |
+
+Au premier démarrage (volume vide), l'image crée la base `POSTGRES_DB` et l'utilisateur `POSTGRES_USER`. Si le volume existe déjà, ces variables sont **ignorées** : changer le mot de passe dans `.env` ne change pas celui de la base (voir [Dépannage](#dépannage)).
+
+Connexion depuis l'hôte :
+
+```sh
+psql "postgres://epishield:<mot_de_passe>@localhost:5432/epishield"
+```
+
+Ou sans client installé :
+
+```sh
+docker compose exec db psql -U epishield -d epishield
+```
+
+### `server` — backend Go
+
+| Clé | Valeur | Explication |
+|---|---|---|
+| `build` | `./server` | Image construite depuis `server/Dockerfile` |
+| `restart` | `unless-stopped` | Redémarre en cas de crash |
+| `ports` | `8080:8080` | API disponible sur `localhost:8080` |
+| `depends_on` | `db` en `service_healthy` | Attend que la base soit prête, pas seulement démarrée |
+
+`sslmode=disable` est acceptable car le trafic entre `server` et `db` reste sur le réseau Docker interne.
+
+### `agent` — agent Go (dev uniquement)
+
+En production, l'agent est un binaire installé sur chaque poste et lancé par systemd ([ADR-0002](../adr/0002-agent-en-go.md)). Le conteneur sert uniquement à le développer et le tester avec le reste de la stack.
+
+| Clé | Valeur | Explication |
+|---|---|---|
+| `build` | `./agent` | Image construite depuis `agent/Dockerfile` |
+| `profiles` | `agent` | Non lancé par défaut : nécessite `--profile agent` |
+| `depends_on` | `server` | Démarre après le serveur, sans attendre qu'il soit prêt : l'agent doit de toute façon gérer un serveur injoignable |
+
+Montages :
+
+| Source (hôte) | Cible (conteneur) | Mode | Rôle |
+|---|---|---|---|
+| `agent-cache` (volume) | `/var/lib/epishield` | lecture/écriture | Cache SQLite hors-ligne ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
+| `/proc` | `/host/proc` | lecture seule | Processus de la machine hôte (pas seulement ceux du conteneur) |
+| `/run/udev` | `/run/udev` | lecture seule | Informations sur les périphériques (USB) |
+| `./agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
+
+Pour tester la détection de fichiers, créer ou modifier des fichiers dans `agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git.
+
+L'agent doit lire `/host/proc` (et non `/proc`) quand il tourne dans le conteneur. Prévoir un paramètre de configuration pour le chemin de `/proc`.
+
+## Images Docker
+
+Les deux Dockerfiles utilisent un **build multi-étapes** :
+
+1. **Étape `build`** (`golang:1.25-alpine`) : télécharge les dépendances puis compile le binaire.
+2. **Étape finale** (`distroless/static-debian12`) : ne contient que le binaire. Pas de shell, pas de gestionnaire de paquets, ce qui réduit la taille de l'image et la surface d'attaque.
+
+Détails de la compilation :
+
+| Élément | Rôle |
+|---|---|
+| `COPY go.mod go.sum* ./` puis `go mod download` | Les dépendances sont mises en cache par Docker : elles ne sont retéléchargées que si `go.mod` ou `go.sum` change |
+| `CGO_ENABLED=0` | Binaire statique, sans dépendance à la libc |
+| `-trimpath` | Retire les chemins locaux du binaire |
+| `-ldflags="-s -w"` | Retire les symboles de debug, binaire plus petit |
+
+Structure attendue du code :
+
+```
+server/
+├── Dockerfile
+├── go.mod
+└── cmd/server/main.go
+
+agent/
+├── Dockerfile
+├── go.mod
+└── cmd/agent/main.go
+```
+
+Différences entre les deux images :
+
+| | server | agent |
+|---|---|---|
+| Image finale | `distroless/static-debian12:nonroot` | `distroless/static-debian12` |
+| Utilisateur | non-root | root (nécessaire pour lire `/proc` et udev de l'hôte) |
+| Port exposé | 8080 | aucun |
+
+Le cache SQLite de l'agent doit utiliser une bibliothèque en pur Go (par exemple `modernc.org/sqlite`) pour rester compatible avec `CGO_ENABLED=0`. `mattn/go-sqlite3` demanderait CGO et une image finale avec libc.
+
+## Volumes et données
+
+| Volume | Contenu | Supprimé par |
+|---|---|---|
+| `db-data` | Données PostgreSQL | `docker compose down -v` |
+| `agent-cache` | Cache SQLite de l'agent | `docker compose down -v` |
+
+Les volumes sont gérés par Docker, en dehors du dossier du projet. `docker compose down` les conserve.
+
+Sauvegarder la base :
+
+```sh
+docker compose exec db pg_dump -U epishield epishield > backup.sql
+```
+
+Restaurer :
+
+```sh
+docker compose exec -T db psql -U epishield -d epishield < backup.sql
+```
+
+## Commandes utiles
+
+| Commande | Effet |
+|---|---|
+| `docker compose up -d --build` | Construit et lance en arrière-plan |
+| `docker compose ps` | État des services (dont `healthy`) |
+| `docker compose logs -f server` | Suit les logs du serveur |
+| `docker compose logs -f` | Suit les logs de tous les services |
+| `docker compose restart server` | Redémarre le serveur |
+| `docker compose up -d --build server` | Reconstruit et relance le serveur après une modification du code |
+| `docker compose exec db psql -U epishield -d epishield` | Ouvre un shell SQL |
+| `docker compose down` | Arrête tout, conserve les données |
+| `docker compose down -v` | Arrête tout et **efface** les données |
+| `docker compose config` | Affiche la configuration finale, variables remplacées |
+
+Avec le profil agent, ajouter `--profile agent` aux commandes (`up`, `down`, `logs`…), sinon Compose ignore le service `agent`.
+
+## Dépannage
+
+**`required variable POSTGRES_PASSWORD is missing a value`**
+Le fichier `.env` n'existe pas ou la variable est vide. Faire `cp .env.example .env` puis la remplir.
+
+**`password authentication failed for user "epishield"`**
+Le mot de passe a été changé dans `.env` après la création du volume. PostgreSQL garde l'ancien. Solutions : remettre l'ancien mot de passe, ou effacer la base avec `docker compose down -v` (toutes les données sont perdues).
+
+**`bind: address already in use` sur 5432 ou 8080**
+Un autre programme utilise le port (souvent un PostgreSQL installé localement). L'arrêter, ou changer le port côté hôte dans `docker-compose.yml`, par exemple `"127.0.0.1:5433:5432"`.
+
+**`go.mod: no such file or directory` pendant le build**
+Le module Go n'est pas encore créé dans `server/` ou `agent/`. Lancer `go mod init` dans le dossier concerné.
+
+**Le serveur reste en attente au démarrage**
+Il attend que `db` soit `healthy`. Vérifier avec `docker compose ps` et `docker compose logs db`.
+
+**L'agent ne voit pas le serveur**
+Utiliser l'URL `http://server:8080` (nom du service), pas `localhost`, qui désigne le conteneur de l'agent lui-même.
+
+**Aucun shell dans les conteneurs server/agent**
+C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug server/`.
+
+## Limites actuelles
+
+- **HTTP au lieu de HTTPS** entre l'agent et le serveur : l'[ADR-0007](../adr/0007-communication-agent-serveur.md) impose HTTPS. Il faudra ajouter TLS au serveur ou un reverse proxy (Caddy, Traefik, Nginx) avant la production.
+- **Pas de dashboard** : le service React ([ADR-0005](../adr/0005-dashboard-react.md)) reste à ajouter.
+- **Pas de migrations automatiques** : le schéma versionné ([ADR-0004](../adr/0004-base-postgresql.md)) devra être appliqué au démarrage du serveur ou par un service dédié.
+- **udev sous WSL** : WSL ne remonte pas les périphériques USB par défaut ; dans ce cas, l'agent conteneurisé ne sert qu'à tester inotify et `/proc`.
+- **Configuration de dev** : les ports exposés et `sslmode=disable` conviennent au local. Une configuration de production séparée sera nécessaire.
