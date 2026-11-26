@@ -22,7 +22,7 @@ Le serveur reçoit en continu les événements et heartbeats de nombreux agents,
 - **Latence du GC** : le ramasse-miettes de Go est concurrent, avec des pauses très courtes, ce qui limite les pics de latence sur le temps réel ([Go Blog, *Go GC: Prioritizing low latency and simplicity*](https://go.dev/blog/go15gc) ; [golang-dev, *Sub-millisecond GC pauses*](https://groups.google.com/g/golang-dev/c/Ab1sFeoZg_8)).
 - **Débit HTTP brut** : Go et Fastify sont tous deux parmi les options rapides de leur écosystème. Les micro-benchmarks mesurent surtout le coût du framework et ne représentent pas une charge réelle ([Fastify benchmarks](https://github.com/fastify/benchmarks) ; [TechEmpower Framework Benchmarks](https://www.techempower.com/benchmarks/)). Pour une API surtout I/O, l'écart reste modéré ; il se creuse quand le travail CPU augmente.
 
-Ces éléments viennent de sources externes : les performances réelles d'EpiGuard seront vérifiées par nos propres tests de charge (voir ADR-0006).
+Ces éléments viennent de sources externes : les performances réelles d'EpiShield seront vérifiées par nos propres tests de charge (voir ADR-0006).
 
 ## Décision
 
