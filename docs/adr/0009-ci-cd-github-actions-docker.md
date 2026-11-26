@@ -1,6 +1,6 @@
 # ADR-0009 : CI/CD avec GitHub Actions et Docker
 
-- **Statut :** Proposé
+- **Statut :** Accepté
 - **Date :** 2026-11-19
 
 ## Contexte

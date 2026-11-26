@@ -1,6 +1,6 @@
 # ADR-0004 : Base de données PostgreSQL
 
-- **Statut :** Proposé
+- **Statut :** Accepté
 - **Date :** 2026-11-19
 
 ## Contexte

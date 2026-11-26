@@ -1,6 +1,6 @@
 # ADR-0003 : Backend en Go
 
-- **Statut :** Proposé
+- **Statut :** Accepté
 - **Date :** 2026-11-26
 
 ## Contexte
