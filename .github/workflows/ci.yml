@@ -19,7 +19,7 @@ jobs:
   ci-ok:
     name: CI OK
     # needs: [lint, test, build]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && vars.MIRROR_URL != '' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
