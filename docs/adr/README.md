@@ -17,6 +17,7 @@ Chaque décision a son propre fichier, numéroté et jamais supprimé : si une d
 | 0007 | [Communication agent ↔ serveur](0007-communication-agent-serveur.md) | Accepté |
 | 0008 | [Authentification des utilisateurs](0008-authentification.md) | Proposé |
 | 0009 | [CI/CD avec GitHub Actions et Docker](0009-ci-cd-github-actions-docker.md) | Accepté |
+| 0010 | [Migrations avec goose](0010-migrations-goose.md) | Proposé |
 
 ## Modèle
 
