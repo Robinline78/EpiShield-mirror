@@ -24,3 +24,15 @@ func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	return pool, nil
 }
+
+func Migrate(pool *pgxpool.Pool) error {
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+
+	goose.SetBaseFS(migrations.FS)
+	err := goose.SetDialect("postgres")
+	if err != nil {
+		return err
+	}
+	return goose.Up(db, ".")
+}
