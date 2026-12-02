@@ -2,7 +2,7 @@
 
 Cette documentation explique comment lancer EpiShield en local avec Docker Compose, comment les images sont construites et comment résoudre les problèmes courants.
 
-Choix d'architecture liés : [ADR-0002](../adr/0002-agent-en-go.md) (agent Go), [ADR-0003](../adr/0003-backend-go.md) (backend Go), [ADR-0004](../adr/0004-base-postgresql.md) (PostgreSQL), [ADR-0007](../adr/0007-communication-agent-serveur.md) (communication agent ↔ serveur), [ADR-0009](../adr/0009-ci-cd-github-actions-docker.md) (CI/CD et Docker).
+Choix d'architecture liés : [ADR-0010](../adr/0010-agent-en-rust.md) (agent Rust), [ADR-0003](../adr/0003-backend-go.md) (backend Go), [ADR-0004](../adr/0004-base-postgresql.md) (PostgreSQL), [ADR-0007](../adr/0007-communication-agent-serveur.md) (communication agent ↔ serveur), [ADR-0009](../adr/0009-ci-cd-github-actions-docker.md) (CI/CD et Docker).
 
 ## Sommaire
 
@@ -57,7 +57,7 @@ docker compose up -d --build
 
 L'API répond sur <http://localhost:8080>.
 
-> Tant que le code Go n'existe pas dans `server/` et `agent/`, seul `docker compose up -d db` fonctionne : la construction des images échoue faute de `go.mod`.
+> Tant que le code n'existe pas dans `server/` (Go) et `agent/` (Rust), seul `docker compose up -d db` fonctionne : la construction des images échoue faute de `go.mod` ou de `Cargo.toml`/`Cargo.lock`.
 
 ## Fichiers
 
@@ -175,9 +175,9 @@ docker compose exec db psql -U epishield -d epishield
 
 `sslmode=disable` est acceptable car le trafic entre `server` et `db` reste sur le réseau Docker interne.
 
-### `agent` — agent Go (dev uniquement)
+### `agent` — agent Rust (dev uniquement)
 
-En production, l'agent est un binaire installé sur chaque poste et lancé par systemd ([ADR-0002](../adr/0002-agent-en-go.md)). Le conteneur sert uniquement à le développer et le tester avec le reste de la stack.
+En production, l'agent est un binaire installé sur chaque poste et lancé par systemd ([ADR-0010](../adr/0010-agent-en-rust.md)). Le conteneur sert uniquement à le développer et le tester avec le reste de la stack.
 
 | Clé | Valeur | Explication |
 |---|---|---|
@@ -202,10 +202,10 @@ L'agent doit lire `/host/proc` (et non `/proc`) quand il tourne dans le conteneu
 
 Les deux Dockerfiles utilisent un **build multi-étapes** :
 
-1. **Étape `build`** (`golang:1.25-alpine`) : télécharge les dépendances puis compile le binaire.
+1. **Étape `build`** : compile le binaire (`golang:1.25-alpine` pour le serveur, `rust:1-alpine` pour l'agent).
 2. **Étape finale** (`distroless/static-debian12`) : ne contient que le binaire. Pas de shell, pas de gestionnaire de paquets, ce qui réduit la taille de l'image et la surface d'attaque.
 
-Détails de la compilation :
+### Serveur (Go)
 
 | Élément | Rôle |
 |---|---|
@@ -214,7 +214,34 @@ Détails de la compilation :
 | `-trimpath` | Retire les chemins locaux du binaire |
 | `-ldflags="-s -w"` | Retire les symboles de debug, binaire plus petit |
 
-Structure attendue du code :
+### Agent (Rust)
+
+| Élément | Rôle |
+|---|---|
+| `rust:1-alpine` | Alpine utilise musl : la cible par défaut est `x86_64-unknown-linux-musl`, qui produit un binaire **statique** compatible avec l'image `distroless/static` |
+| `apk add musl-dev` | En-têtes C nécessaires aux crates qui compilent du C (par exemple SQLite avec `rusqlite` + feature `bundled`) |
+| `--mount=type=cache` | Garde le registre Cargo et le dossier `target/` entre deux builds (BuildKit, activé par défaut avec Compose v2) : seules les crates modifiées sont recompilées |
+| `cargo build --release --locked` | Build optimisé ; `--locked` refuse de construire si `Cargo.lock` n'est pas à jour. `Cargo.lock` doit donc être versionné |
+| `target/release/epishield-agent` | Nom du binaire : le paquet dans `Cargo.toml` doit s'appeler `epishield-agent` (sinon adapter le Dockerfile) |
+
+Pour un binaire plus petit, ajouter dans `agent/Cargo.toml` :
+
+```toml
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+```
+
+Pour rester statique, éviter les crates qui lient une bibliothèque C système :
+
+| À éviter | Raison | Alternative |
+|---|---|---|
+| `native-tls` / `openssl` | Lie OpenSSL | `rustls` (par exemple `reqwest` avec la feature `rustls-tls`, sans les features par défaut) |
+| `udev`, `tokio-udev` | Lient libudev | Lire les uevents directement par socket netlink (`netlink-sys`, `kobject-uevent`) |
+| `rusqlite` sans `bundled` | Lie la libsqlite3 du système | `rusqlite` avec la feature `bundled` |
+
+### Structure attendue du code
 
 ```
 server/
@@ -224,19 +251,19 @@ server/
 
 agent/
 ├── Dockerfile
-├── go.mod
-└── cmd/agent/main.go
+├── Cargo.toml        # [package] name = "epishield-agent"
+├── Cargo.lock        # versionné
+└── src/main.rs
 ```
 
-Différences entre les deux images :
+### Différences entre les deux images
 
 | | server | agent |
 |---|---|---|
+| Langage | Go | Rust |
 | Image finale | `distroless/static-debian12:nonroot` | `distroless/static-debian12` |
 | Utilisateur | non-root | root (nécessaire pour lire `/proc` et udev de l'hôte) |
 | Port exposé | 8080 | aucun |
-
-Le cache SQLite de l'agent doit utiliser une bibliothèque en pur Go (par exemple `modernc.org/sqlite`) pour rester compatible avec `CGO_ENABLED=0`. `mattn/go-sqlite3` demanderait CGO et une image finale avec libc.
 
 ## Volumes et données
 
@@ -287,8 +314,17 @@ Le mot de passe a été changé dans `.env` après la création du volume. Postg
 **`bind: address already in use` sur 5432 ou 8080**
 Un autre programme utilise le port (souvent un PostgreSQL installé localement). L'arrêter, ou changer le port côté hôte dans `docker-compose.yml`, par exemple `"127.0.0.1:5433:5432"`.
 
-**`go.mod: no such file or directory` pendant le build**
-Le module Go n'est pas encore créé dans `server/` ou `agent/`. Lancer `go mod init` dans le dossier concerné.
+**`go.mod: no such file or directory` pendant le build du serveur**
+Le module Go n'est pas encore créé dans `server/`. Lancer `go mod init` dans ce dossier.
+
+**`could not find Cargo.toml` pendant le build de l'agent**
+Le projet Rust n'est pas encore créé dans `agent/`. Lancer `cargo init --name epishield-agent` dans ce dossier.
+
+**`the lock file needs to be updated but --locked was passed`**
+`Cargo.lock` est absent ou pas à jour. Lancer `cargo build` en local, puis versionner `Cargo.lock`.
+
+**`cp: can't stat 'target/release/epishield-agent'`**
+Le paquet Rust ne s'appelle pas `epishield-agent`. Corriger `name` dans `agent/Cargo.toml` ou le chemin dans `agent/Dockerfile`.
 
 **Le serveur reste en attente au démarrage**
 Il attend que `db` soit `healthy`. Vérifier avec `docker compose ps` et `docker compose logs db`.
