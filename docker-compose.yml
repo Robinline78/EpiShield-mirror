@@ -19,7 +19,7 @@ services:
       retries: 10
 
   server:
-    build: ./server
+    build: ./src/server
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-epishield}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-epishield}?sslmode=disable
@@ -32,7 +32,7 @@ services:
         condition: service_healthy
 
   agent:
-    build: ./agent
+    build: ./src/agent
     profiles: ["agent"]
     restart: unless-stopped
     environment:
@@ -42,7 +42,7 @@ services:
       - agent-cache:/var/lib/epishield
       - /proc:/host/proc:ro
       - /run/udev:/run/udev:ro
-      - ./agent/watched:/watched
+      - ./src/agent/watched:/watched
     depends_on:
       - server
 

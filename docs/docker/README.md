@@ -57,7 +57,7 @@ docker compose up -d --build
 
 L'API répond sur <http://localhost:8080>.
 
-> Tant que le code n'existe pas dans `server/` (Go) et `agent/` (Rust), seul `docker compose up -d db` fonctionne : la construction des images échoue faute de `go.mod` ou de `Cargo.toml`/`Cargo.lock`.
+> Tant que le code n'existe pas dans `src/server/` (Go) et `src/agent/` (Rust), seul `docker compose up -d db` fonctionne : la construction des images échoue faute de `go.mod` ou de `Cargo.toml`/`Cargo.lock`.
 
 ## Fichiers
 
@@ -66,9 +66,9 @@ L'API répond sur <http://localhost:8080>.
 | `docker-compose.yml` | Définition des services, volumes et dépendances | Oui |
 | `.env.example` | Modèle des variables d'environnement | Oui |
 | `.env` | Valeurs réelles (mots de passe, secrets) | **Non** (`.gitignore`) |
-| `server/Dockerfile` | Construction de l'image du serveur | Oui |
-| `agent/Dockerfile` | Construction de l'image de dev de l'agent | Oui |
-| `server/.dockerignore`, `agent/.dockerignore` | Fichiers exclus du contexte de build | Oui |
+| `src/server/Dockerfile` | Construction de l'image du serveur | Oui |
+| `src/agent/Dockerfile` | Construction de l'image de dev de l'agent | Oui |
+| `src/server/.dockerignore`, `src/agent/.dockerignore` | Fichiers exclus du contexte de build | Oui |
 
 ## Architecture
 
@@ -168,7 +168,7 @@ docker compose exec db psql -U epishield -d epishield
 
 | Clé | Valeur | Explication |
 |---|---|---|
-| `build` | `./server` | Image construite depuis `server/Dockerfile` |
+| `build` | `./src/server` | Image construite depuis `src/server/Dockerfile` |
 | `restart` | `unless-stopped` | Redémarre en cas de crash |
 | `ports` | `8080:8080` | API disponible sur `localhost:8080` |
 | `depends_on` | `db` en `service_healthy` | Attend que la base soit prête, pas seulement démarrée |
@@ -181,7 +181,7 @@ En production, l'agent est un binaire installé sur chaque poste et lancé par s
 
 | Clé | Valeur | Explication |
 |---|---|---|
-| `build` | `./agent` | Image construite depuis `agent/Dockerfile` |
+| `build` | `./src/agent` | Image construite depuis `src/agent/Dockerfile` |
 | `profiles` | `agent` | Non lancé par défaut : nécessite `--profile agent` |
 | `depends_on` | `server` | Démarre après le serveur, sans attendre qu'il soit prêt : l'agent doit de toute façon gérer un serveur injoignable |
 
@@ -192,9 +192,9 @@ Montages :
 | `agent-cache` (volume) | `/var/lib/epishield` | lecture/écriture | Cache SQLite hors-ligne ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
 | `/proc` | `/host/proc` | lecture seule | Processus de la machine hôte (pas seulement ceux du conteneur) |
 | `/run/udev` | `/run/udev` | lecture seule | Informations sur les périphériques (USB) |
-| `./agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
+| `./src/agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
 
-Pour tester la détection de fichiers, créer ou modifier des fichiers dans `agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git.
+Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git.
 
 L'agent doit lire `/host/proc` (et non `/proc`) quand il tourne dans le conteneur. Prévoir un paramètre de configuration pour le chemin de `/proc`.
 
@@ -224,7 +224,7 @@ Les deux Dockerfiles utilisent un **build multi-étapes** :
 | `cargo build --release --locked` | Build optimisé ; `--locked` refuse de construire si `Cargo.lock` n'est pas à jour. `Cargo.lock` doit donc être versionné |
 | `target/release/epishield-agent` | Nom du binaire : le paquet dans `Cargo.toml` doit s'appeler `epishield-agent` (sinon adapter le Dockerfile) |
 
-Pour un binaire plus petit, ajouter dans `agent/Cargo.toml` :
+Pour un binaire plus petit, ajouter dans `src/agent/Cargo.toml` :
 
 ```toml
 [profile.release]
@@ -244,12 +244,12 @@ Pour rester statique, éviter les crates qui lient une bibliothèque C système 
 ### Structure attendue du code
 
 ```
-server/
+src/server/
 ├── Dockerfile
 ├── go.mod
 └── cmd/server/main.go
 
-agent/
+src/agent/
 ├── Dockerfile
 ├── Cargo.toml        # [package] name = "epishield-agent"
 ├── Cargo.lock        # versionné
@@ -315,16 +315,16 @@ Le mot de passe a été changé dans `.env` après la création du volume. Postg
 Un autre programme utilise le port (souvent un PostgreSQL installé localement). L'arrêter, ou changer le port côté hôte dans `docker-compose.yml`, par exemple `"127.0.0.1:5433:5432"`.
 
 **`go.mod: no such file or directory` pendant le build du serveur**
-Le module Go n'est pas encore créé dans `server/`. Lancer `go mod init` dans ce dossier.
+Le module Go n'est pas encore créé dans `src/server/`. Lancer `go mod init` dans ce dossier.
 
 **`could not find Cargo.toml` pendant le build de l'agent**
-Le projet Rust n'est pas encore créé dans `agent/`. Lancer `cargo init --name epishield-agent` dans ce dossier.
+Le projet Rust n'est pas encore créé dans `src/agent/`. Lancer `cargo init --name epishield-agent` dans ce dossier.
 
 **`the lock file needs to be updated but --locked was passed`**
 `Cargo.lock` est absent ou pas à jour. Lancer `cargo build` en local, puis versionner `Cargo.lock`.
 
 **`cp: can't stat 'target/release/epishield-agent'`**
-Le paquet Rust ne s'appelle pas `epishield-agent`. Corriger `name` dans `agent/Cargo.toml` ou le chemin dans `agent/Dockerfile`.
+Le paquet Rust ne s'appelle pas `epishield-agent`. Corriger `name` dans `src/agent/Cargo.toml` ou le chemin dans `src/agent/Dockerfile`.
 
 **Le serveur reste en attente au démarrage**
 Il attend que `db` soit `healthy`. Vérifier avec `docker compose ps` et `docker compose logs db`.
@@ -333,12 +333,12 @@ Il attend que `db` soit `healthy`. Vérifier avec `docker compose ps` et `docker
 Utiliser l'URL `http://server:8080` (nom du service), pas `localhost`, qui désigne le conteneur de l'agent lui-même.
 
 **Aucun shell dans les conteneurs server/agent**
-C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug server/`.
+C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug src/server/`.
 
 ## Limites actuelles
 
 - **HTTP au lieu de HTTPS** entre l'agent et le serveur : l'[ADR-0007](../adr/0007-communication-agent-serveur.md) impose HTTPS. Il faudra ajouter TLS au serveur ou un reverse proxy (Caddy, Traefik, Nginx) avant la production.
-- **Pas de dashboard** : le service React ([ADR-0005](../adr/0005-dashboard-react.md)) reste à ajouter.
+- **Pas de dashboard** : le service Angular ([ADR-0012](../adr/0012-dashboard-angular.md)) reste à ajouter.
 - **Pas de migrations automatiques** : le schéma versionné ([ADR-0004](../adr/0004-base-postgresql.md)) devra être appliqué au démarrage du serveur ou par un service dédié.
 - **udev sous WSL** : WSL ne remonte pas les périphériques USB par défaut ; dans ce cas, l'agent conteneurisé ne sert qu'à tester inotify et `/proc`.
 - **Configuration de dev** : les ports exposés et `sslmode=disable` conviennent au local. Une configuration de production séparée sera nécessaire.
