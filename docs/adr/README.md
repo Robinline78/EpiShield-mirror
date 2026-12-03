@@ -12,12 +12,13 @@ Chaque décision a son propre fichier, numéroté et jamais supprimé : si une d
 | 0003 | [Backend en TypeScript (Fastify)](0003-backend-typescript-fastify.md) | Remplacé |
 | 0003 | [Backend en Go](0003-backend-go.md) | Accepté |
 | 0004 | [Base de données PostgreSQL](0004-base-postgresql.md) | Accepté |
-| 0005 | [Dashboard en React](0005-dashboard-react.md) | Proposé |
+| 0005 | [Dashboard en React](0005-dashboard-react.md) | Remplacé |
 | 0006 | [Temps réel via WebSocket](0006-temps-reel-websocket.md) | Accepté |
 | 0007 | [Communication agent ↔ serveur](0007-communication-agent-serveur.md) | Accepté |
 | 0008 | [Authentification des utilisateurs](0008-authentification.md) | Proposé |
 | 0009 | [CI/CD avec GitHub Actions et Docker](0009-ci-cd-github-actions-docker.md) | Accepté |
 | 0010 | [Agent en Rust](0010-agent-en-rust.md) | Accepté |
+| 0012 | [Dashboard en Angular](0012-dashboard-angular.md) | Accepté |
 
 ## Modèle
 
