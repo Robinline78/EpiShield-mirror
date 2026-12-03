@@ -1,6 +1,6 @@
 # ADR-0002 : Agent de supervision en Go
 
-- **Statut :** Proposé
+- **Statut :** Remplacé par [ADR-0010](0010-agent-en-rust.md)
 - **Date :** 2026-11-19
 
 ## Contexte
