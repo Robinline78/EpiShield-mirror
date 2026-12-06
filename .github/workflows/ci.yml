@@ -16,9 +16,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  server:
+    name: Server (format, vet, test, build)
+    if: ${{ vars.MIRROR_URL != '' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/server/go.mod
+          cache-dependency-path: src/server/go.sum
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files are not gofmt-formatted (run 'gofmt -w .'):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (with race detector)
+        run: go test -race ./...
+
+      - name: Build
+        run: go build ./...
+
   ci-ok:
     name: CI OK
-    # needs: [lint, test, build]
+    needs: [server]
     if: ${{ !cancelled() && vars.MIRROR_URL != '' }}
     runs-on: ubuntu-latest
     steps:
