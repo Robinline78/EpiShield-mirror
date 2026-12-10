@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -25,7 +26,15 @@ var (
 	ErrInvalidEmail = errors.New("invalid email address")
 	ErrWeakPassword = fmt.Errorf("password must be at least %d characters", minPasswordLen)
 	ErrEmailTaken   = errors.New("email already in use")
+	ErrNotFound     = errors.New("user not found")
 )
+
+type User struct {
+	ID       string
+	Email    string
+	Role     Role
+	Disabled bool
+}
 
 const pgUniqueViolation = "23505"
 
@@ -56,4 +65,19 @@ func Create(ctx context.Context, pool *pgxpool.Pool, email, plain string, role R
 		return "", fmt.Errorf("insert user: %w", err)
 	}
 	return id, nil
+}
+
+func FindByEmail(ctx context.Context, pool *pgxpool.Pool, email string) (User, error) {
+	var u User
+	err := pool.QueryRow(ctx,
+		`SELECT id, email, role, disabled_at IS NOT NULL FROM users WHERE lower(email) = lower($1)`,
+		strings.TrimSpace(email),
+	).Scan(&u.ID, &u.Email, &u.Role, &u.Disabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("find user: %w", err)
+	}
+	return u, nil
 }
