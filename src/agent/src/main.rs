@@ -5,6 +5,12 @@ mod config;
     expect(dead_code, reason = "used by the probes and the sender")
 )]
 mod event;
+// Not started yet: wired in main once the probe is complete (#9).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "started in main at the end of #9")
+)]
+mod fim;
 mod heartbeat;
 
 use std::time::Duration;
