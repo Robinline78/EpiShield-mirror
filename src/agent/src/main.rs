@@ -27,7 +27,7 @@ async fn main() {
     };
     // Never print the token itself, only whether it is set.
     println!(
-        "Agent starting: server={}, proc={}, state={}, pairing_token={}",
+        "Agent starting: server={}, proc={}, state={}, pairing_token={}, watch={:?} (recursive={})",
         config.server_url,
         config.proc_path.display(),
         config.state_dir.display(),
@@ -36,6 +36,8 @@ async fn main() {
         } else {
             "unset"
         },
+        config.watch_paths,
+        config.watch_recursive,
     );
 
     // The heartbeat runs in its own task.

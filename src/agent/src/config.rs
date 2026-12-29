@@ -11,6 +11,10 @@ pub struct Config {
     pub pairing_token: Option<String>,
     pub proc_path: PathBuf,
     pub state_dir: PathBuf,
+    /// Directories watched by the FIM probe. Empty: the probe is not started.
+    pub watch_paths: Vec<PathBuf>,
+    /// Also watch the sub-directories of `watch_paths`.
+    pub watch_recursive: bool,
 }
 
 impl Config {
@@ -48,7 +52,35 @@ impl Config {
             state_dir: get("EPISHIELD_STATE_DIR")
                 .unwrap_or_else(|| DEFAULT_STATE_DIR.into())
                 .into(),
+            watch_paths: get("EPISHIELD_WATCH_PATHS")
+                .map(|paths| parse_path_list(&paths))
+                .unwrap_or_default(),
+            watch_recursive: match get("EPISHIELD_WATCH_RECURSIVE") {
+                Some(value) => parse_bool("EPISHIELD_WATCH_RECURSIVE", &value)?,
+                None => true,
+            },
         })
+    }
+}
+
+/// `:`-separated list, like `PATH`. Empty items are ignored.
+fn parse_path_list(value: &str) -> Vec<PathBuf> {
+    value
+        .split(':')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Strict on purpose: a typo must not silently disable an option.
+fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(format!(
+            "{key} must be true or false (or 1/0, yes/no), got \"{value}\""
+        )),
     }
 }
 
@@ -96,6 +128,42 @@ mod tests {
         assert_eq!(config.pairing_token, None);
         assert_eq!(config.proc_path, PathBuf::from(DEFAULT_PROC_PATH));
         assert_eq!(config.state_dir, PathBuf::from(DEFAULT_STATE_DIR));
+        assert!(config.watch_paths.is_empty());
+        assert!(config.watch_recursive);
+    }
+
+    #[test]
+    fn watch_paths_are_split_on_colons() {
+        let config =
+            config_from(&[("EPISHIELD_WATCH_PATHS", "/etc: /home/alice/docs::/watched:")]).unwrap();
+        assert_eq!(
+            config.watch_paths,
+            [
+                PathBuf::from("/etc"),
+                PathBuf::from("/home/alice/docs"),
+                PathBuf::from("/watched")
+            ]
+        );
+    }
+
+    #[test]
+    fn watch_recursive_accepts_usual_booleans() {
+        for (value, expected) in [
+            ("true", true),
+            ("YES", true),
+            ("1", true),
+            ("false", false),
+            ("No", false),
+            ("0", false),
+        ] {
+            let config = config_from(&[("EPISHIELD_WATCH_RECURSIVE", value)]).unwrap();
+            assert_eq!(config.watch_recursive, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn invalid_watch_recursive_is_rejected() {
+        assert!(config_from(&[("EPISHIELD_WATCH_RECURSIVE", "ture")]).is_err());
     }
 
     #[test]
