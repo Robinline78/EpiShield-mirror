@@ -135,6 +135,17 @@ Variables passées à l'agent :
 |---|---|
 | `EPISHIELD_SERVER_URL` | `http://server:8080` |
 | `EPISHIELD_PAIRING_TOKEN` | Valeur de `.env` |
+| `EPISHIELD_PROC_PATH` | `/host/proc` |
+| `EPISHIELD_STATE_DIR` | `/var/lib/epishield` |
+
+Hors conteneur (`make run` dans `src/agent/`), l'agent lit ces variables dans l'environnement, puis dans `src/agent/.env` s'il existe ; une variable d'environnement l'emporte toujours sur le fichier. Une variable vide compte comme absente. Valeurs par défaut :
+
+| Variable | Défaut |
+|---|---|
+| `EPISHIELD_SERVER_URL` | `http://localhost:8080` (doit commencer par `http://` ou `https://`) |
+| `EPISHIELD_PAIRING_TOKEN` | aucun |
+| `EPISHIELD_PROC_PATH` | `/proc` |
+| `EPISHIELD_STATE_DIR` | `/var/lib/epishield` |
 
 > Le mot de passe est inséré tel quel dans `DATABASE_URL`. Éviter les caractères `@`, `:`, `/`, `?` et `#`, ou les encoder (`%40` pour `@`, etc.).
 
@@ -196,7 +207,7 @@ Montages :
 
 Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git.
 
-L'agent doit lire `/host/proc` (et non `/proc`) quand il tourne dans le conteneur. Prévoir un paramètre de configuration pour le chemin de `/proc`.
+Dans le conteneur, l'agent lit `/host/proc` (et non `/proc`) grâce à `EPISHIELD_PROC_PATH`, et écrit son état dans le volume `agent-cache` via `EPISHIELD_STATE_DIR`.
 
 ## Images Docker
 
