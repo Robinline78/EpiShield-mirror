@@ -1,3 +1,4 @@
+mod config;
 mod heartbeat;
 
 use std::time::Duration;
@@ -5,6 +6,26 @@ use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
 async fn main() {
+    let config = match config::Config::from_env(".env") {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("Invalid configuration: {e}");
+            std::process::exit(1);
+        }
+    };
+    // Never print the token itself, only whether it is set.
+    println!(
+        "Agent starting: server={}, proc={}, state={}, pairing_token={}",
+        config.server_url,
+        config.proc_path.display(),
+        config.state_dir.display(),
+        if config.pairing_token.is_some() {
+            "set"
+        } else {
+            "unset"
+        },
+    );
+
     // The heartbeat runs in its own task.
     let mut hb = tokio::spawn(heartbeat::run(Duration::from_secs(30)));
 
