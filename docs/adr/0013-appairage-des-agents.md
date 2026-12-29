@@ -18,6 +18,8 @@ L'[ADR-0007](0007-communication-agent-serveur.md) prévoit l'échange d'un jeton
 - Un jeton refusé renvoie **toujours le même `401`**. La raison exacte est écrite uniquement dans les logs du serveur, sans le jeton.
 - Le jeton d'agent est aléatoire, renvoyé **une seule fois** et stocké haché en **SHA-256**. Un hachage lent (Argon2id) est inutile ici : le jeton a au moins 128 bits d'aléa, contrairement à un mot de passe.
 - Le jeton d'agent n'expire pas. Il est valable jusqu'à sa révocation (`revoked_at`).
+- Le jeton d'agent est vérifié **en base à chaque requête**, sans cache : une révocation s'applique immédiatement.
+- Un jeton d'agent absent, inconnu ou révoqué renvoie lui aussi **le même `401`**, avec la raison uniquement dans les logs.
 - Les tests de l'API utilisent un **PostgreSQL réel**, avec un schéma isolé par test.
 
 Le format des échanges est décrit dans le [contrat d'API](../api/agent-serveur.md).
