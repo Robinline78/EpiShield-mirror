@@ -134,10 +134,10 @@ De 1 à 500 événements par lot, corps limité à 1 Mio. Les événements sont 
 | `id` | Oui | UUID v7 généré par l'agent, identique à chaque renvoi |
 | `probe` | Oui | `usb`, `file` ou `process` |
 | `action` | Oui | Action autorisée pour la sonde (tableau ci-dessous) |
-| `occurred_at` | Oui | Heure sur le poste |
+| `occurred_at` | Oui | Heure sur le poste. Toute date passée est acceptée, rejet au-delà de 24 h dans le futur |
 | `username` | Non | 255 octets, `null` si inconnu |
 | `whitelisted` | Non | `false` par défaut |
-| `details` | Non | Objet JSON, 16 Kio maximum, `{}` par défaut |
+| `details` | Non | Objet JSON, 16 Kio maximum, `{}` par défaut. Clés non vérifiées. Nombres : 64 caractères et exposant de ±308 maximum |
 
 | Sonde | Actions | Contenu de `details` |
 |---|---|---|
