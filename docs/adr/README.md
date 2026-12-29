@@ -19,6 +19,7 @@ Chaque décision a son propre fichier, numéroté et jamais supprimé : si une d
 | 0009 | [CI/CD avec GitHub Actions et Docker](0009-ci-cd-github-actions-docker.md) | Accepté |
 | 0010 | [Agent en Rust](0010-agent-en-rust.md) | Accepté |
 | 0012 | [Dashboard en Angular](0012-dashboard-angular.md) | Accepté |
+| 0013 | [Appairage et authentification des agents](0013-appairage-des-agents.md) | Proposé |
 
 ## Modèle
 
