@@ -81,8 +81,12 @@ impl<W: FileWatcher> FimProbe<W> {
     /// A new directory is watched when recursive. Files already inside
     /// (moved in with it, or written before the watch was added) are
     /// reported as created. Deleted directories are ignored: each file
-    /// inside has its own `deleted` event.
+    /// inside has its own `deleted` event. A directory moved out gets no
+    /// event for its files, so it is reported itself as deleted.
     async fn handle_dir(&mut self, raw: RawEvent) -> Vec<Event> {
+        if raw.kind == RawKind::MovedOut {
+            return vec![file_event(FileAction::Deleted, &raw.path, None)];
+        }
         if !self.recursive || !matches!(raw.kind, RawKind::Created | RawKind::MovedIn) {
             return Vec::new();
         }
@@ -385,6 +389,23 @@ mod tests {
             .handle(raw(RawKind::Deleted, &dir.path().join("old"), true))
             .await;
         assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn directory_moved_out_is_reported_as_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = dir.path().join("sub");
+
+        // Recursive or not: its files leave the watched tree without events.
+        for recursive in [true, false] {
+            let mut probe = FimProbe::new(MockWatcher::default(), recursive);
+            let events = probe.handle(raw(RawKind::MovedOut, &moved, true)).await;
+            assert_eq!(
+                summary(&events),
+                [file(FileAction::Deleted, &moved, None)],
+                "recursive={recursive}"
+            );
+        }
     }
 
     #[tokio::test]
