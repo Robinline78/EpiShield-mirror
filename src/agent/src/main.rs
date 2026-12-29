@@ -1,3 +1,46 @@
-fn main() {
-    println!("Hello, world!");
+mod config;
+mod heartbeat;
+
+use std::time::Duration;
+use tokio::signal::unix::{SignalKind, signal};
+
+#[tokio::main]
+async fn main() {
+    let config = match config::Config::from_env(".env") {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("Invalid configuration: {e}");
+            std::process::exit(1);
+        }
+    };
+    // Never print the token itself, only whether it is set.
+    println!(
+        "Agent starting: server={}, proc={}, state={}, pairing_token={}",
+        config.server_url,
+        config.proc_path.display(),
+        config.state_dir.display(),
+        if config.pairing_token.is_some() {
+            "set"
+        } else {
+            "unset"
+        },
+    );
+
+    // The heartbeat runs in its own task.
+    let mut hb = tokio::spawn(heartbeat::run(Duration::from_secs(30)));
+
+    // Rajouter detection USB
+
+    let mut sigterm = signal(SignalKind::terminate()).expect("Failed to listen for SIGTERM");
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => println!("Ctrl+C received, agent stopped"),
+        _ = sigterm.recv() => println!("SIGTERM received, agent stopped"),
+        res = &mut hb => {
+            eprintln!("Heartbeat stopped unexpectedly: {res:?}");
+            std::process::exit(1);
+        }
+    }
+
+    hb.abort();
 }
