@@ -116,7 +116,7 @@ Le détail des services, volumes et du dépannage est dans le [guide Docker](doc
 
 ```sh
 cd src/server
-go test ./...
+make test    # démarre un PostgreSQL de test (Docker), puis lance les tests
 ```
 
 **Agent (Rust)**
@@ -135,6 +135,7 @@ cargo build --release
 
 - [Décisions d'architecture (ADR)](docs/adr/README.md)
 - [Modèle de données](docs/architecture/data-model.md)
+- [Contrat d'API agent ↔ serveur](docs/api/agent-serveur.md)
 - [Guide Docker](docs/docker/README.md)
 
 ## Contribuer
