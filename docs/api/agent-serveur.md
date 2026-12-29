@@ -16,6 +16,7 @@ Décisions liées : [ADR-0007](../adr/0007-communication-agent-serveur.md), [ADR
 - HTTPS en production, HTTP accepté uniquement en développement.
 - Corps en JSON, encodé en UTF-8. Dates au format RFC 3339, en UTC (`2026-12-29T10:15:30.123Z`).
 - Les champs inconnus sont ignorés, des deux côtés, pour pouvoir faire évoluer le format.
+- Un champ facultatif peut être absent ou valoir `null` : les deux sont équivalents.
 - Le caractère nul (`\u0000`) est refusé dans tous les textes : PostgreSQL ne peut pas le stocker.
 - Après l'appairage, chaque requête porte l'en-tête `Authorization: Bearer <jeton d'agent>`.
 
@@ -28,15 +29,30 @@ Toutes les erreurs ont la même forme. Le texte est destiné aux logs : l'agent 
 | Code | Signification | Réaction de l'agent |
 |---|---|---|
 | `400` | Requête invalide | Ne pas réessayer à l'identique, journaliser |
-| `401` | Jeton refusé ou agent révoqué | Arrêter les envois, afficher un message clair, conserver le cache |
+| `401` | Jeton refusé ou agent révoqué | Voir [Après un `401`](#après-un-401) |
 | `413` | Corps trop volumineux | Réduire la taille du lot |
 | `5xx` ou pas de réponse | Serveur indisponible | Réessayer avec un délai croissant |
+
+### Après un `401`
+
+Sur le heartbeat ou les événements, l'agent **reste en vie** : s'il s'arrêtait, systemd ou Docker le relancerait en boucle.
+
+- Il affiche un message clair et suspend les envois d'événements. Les sondes continuent et les événements vont dans le cache.
+- Il envoie un heartbeat **toutes les 5 minutes** au lieu de 30 secondes. Dès un `204`, il reprend le rythme normal et envoie son cache.
+- Il **ne supprime jamais** son jeton d'agent de lui-même : la révocation peut être une erreur.
+
+Pour réappairer la machine, l'administrateur génère un nouveau jeton d'appairage et redémarre l'agent avec. Au démarrage, si le jeton d'agent est refusé (`401`) et qu'un jeton d'appairage est configuré, l'agent tente **un seul** appairage :
+
+- `201` : le nouveau jeton d'agent remplace l'ancien. Le serveur crée un nouvel agent, et les événements en cache lui sont rattachés.
+- Sinon : l'ancien jeton est conservé et l'agent continue ses essais toutes les 5 minutes.
+
+Si le jeton d'agent est accepté, le jeton d'appairage est ignoré.
 
 ## Appairage
 
 `POST /api/v1/agents/pair`
 
-Appelé au premier démarrage uniquement. Le jeton d'appairage est valable 15 minutes et utilisable une seule fois.
+Appelé au premier démarrage, ou pour réappairer une machine dont le jeton est refusé ([Après un `401`](#après-un-401)). Le jeton d'appairage est valable 15 minutes et utilisable une seule fois.
 
 ```json
 {
@@ -85,7 +101,7 @@ Envoyé toutes les 30 secondes. Au-delà de 90 secondes sans signal, la machine 
 }
 ```
 
-Mêmes limites que pour l'appairage. L'heure retenue est celle du serveur.
+Mêmes champs obligatoires et mêmes limites que pour l'appairage. Si `os` ou `agent_version` est absent ou `null`, la valeur déjà enregistrée est conservée. L'heure retenue est celle du serveur.
 
 Réponse `204`, sans corps. Erreurs : `400`, `401`, `413`, `500`.
 
@@ -119,7 +135,7 @@ De 1 à 500 événements par lot, corps limité à 1 Mio. Les événements sont 
 | `probe` | Oui | `usb`, `file` ou `process` |
 | `action` | Oui | Action autorisée pour la sonde (tableau ci-dessous) |
 | `occurred_at` | Oui | Heure sur le poste |
-| `username` | Non | 255 octets |
+| `username` | Non | 255 octets, `null` si inconnu |
 | `whitelisted` | Non | `false` par défaut |
 | `details` | Non | Objet JSON, 16 Kio maximum, `{}` par défaut |
 
