@@ -349,7 +349,7 @@ C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou co
 ## Limites actuelles
 
 - **HTTP au lieu de HTTPS** entre l'agent et le serveur : l'[ADR-0007](../adr/0007-communication-agent-serveur.md) impose HTTPS. Il faudra ajouter TLS au serveur ou un reverse proxy (Caddy, Traefik, Nginx) avant la production.
-- **Pas de dashboard** : le service React ([ADR-0005](../adr/0005-dashboard-react.md)) reste à ajouter.
+- **Pas de dashboard** : le service Angular ([ADR-0012](../adr/0012-dashboard-angular.md)) reste à ajouter.
 - **Pas de migrations automatiques** : le schéma versionné ([ADR-0004](../adr/0004-base-postgresql.md)) devra être appliqué au démarrage du serveur ou par un service dédié.
 - **udev sous WSL** : WSL ne remonte pas les périphériques USB par défaut ; dans ce cas, l'agent conteneurisé ne sert qu'à tester inotify et `/proc`.
 - **Configuration de dev** : les ports exposés et `sslmode=disable` conviennent au local. Une configuration de production séparée sera nécessaire.

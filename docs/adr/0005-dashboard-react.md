@@ -1,6 +1,6 @@
 # ADR-0005 : Dashboard web en React
 
-- **Statut :** Proposé
+- **Statut :** Remplacé par [ADR-0012](0012-dashboard-angular.md)
 - **Date :** 2026-11-19
 
 ## Contexte
