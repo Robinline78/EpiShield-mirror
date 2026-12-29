@@ -40,6 +40,7 @@ services:
       EPISHIELD_PAIRING_TOKEN: ${EPISHIELD_PAIRING_TOKEN:-}
       EPISHIELD_PROC_PATH: /host/proc
       EPISHIELD_STATE_DIR: /var/lib/epishield
+      EPISHIELD_WATCH_PATHS: /watched
     volumes:
       - agent-cache:/var/lib/epishield
       - /proc:/host/proc:ro

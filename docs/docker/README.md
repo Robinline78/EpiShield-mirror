@@ -137,6 +137,7 @@ Variables passées à l'agent :
 | `EPISHIELD_PAIRING_TOKEN` | Valeur de `.env` |
 | `EPISHIELD_PROC_PATH` | `/host/proc` |
 | `EPISHIELD_STATE_DIR` | `/var/lib/epishield` |
+| `EPISHIELD_WATCH_PATHS` | `/watched` |
 
 Hors conteneur (`make run` dans `src/agent/`), l'agent lit ces variables dans l'environnement, puis dans `src/agent/.env` s'il existe ; une variable d'environnement l'emporte toujours sur le fichier. Une variable vide compte comme absente. Valeurs par défaut :
 
@@ -146,6 +147,8 @@ Hors conteneur (`make run` dans `src/agent/`), l'agent lit ces variables dans l'
 | `EPISHIELD_PAIRING_TOKEN` | aucun |
 | `EPISHIELD_PROC_PATH` | `/proc` |
 | `EPISHIELD_STATE_DIR` | `/var/lib/epishield` |
+| `EPISHIELD_WATCH_PATHS` | aucun : la sonde fichiers ne démarre pas. Dossiers séparés par `:`, comme `PATH` (`/etc:/home/alice/docs`) |
+| `EPISHIELD_WATCH_RECURSIVE` | `true` : surveille aussi les sous-dossiers. Accepte `true`/`false`, `1`/`0`, `yes`/`no` ; toute autre valeur arrête l'agent |
 
 > Le mot de passe est inséré tel quel dans `DATABASE_URL`. Éviter les caractères `@`, `:`, `/`, `?` et `#`, ou les encoder (`%40` pour `@`, etc.).
 
@@ -205,7 +208,16 @@ Montages :
 | `/run/udev` | `/run/udev` | lecture seule | Informations sur les périphériques (USB) |
 | `./src/agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
 
-Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git.
+Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git. L'agent le surveille avec ses sous-dossiers (`EPISHIELD_WATCH_PATHS=/watched`) et affiche chaque événement dans ses logs, en attendant l'envoi au serveur :
+
+```bash
+docker compose --profile agent up -d --build
+echo hello > src/agent/watched/a.txt
+docker compose --profile agent logs agent
+# event: {"id":"…","probe":"file","action":"created",…,"details":{"path":"/watched/a.txt","sha256":"5891b5b5…"}}
+```
+
+Un fichier créé donne un seul `created`, avec l'empreinte du contenu écrit. Une écriture dans un fichier existant donne `modified`, une suppression ou un déplacement hors du dossier donne `deleted`. Les chemins sont ceux du conteneur (`/watched/…`).
 
 Dans le conteneur, l'agent lit `/host/proc` (et non `/proc`) grâce à `EPISHIELD_PROC_PATH`, et écrit son état dans le volume `agent-cache` via `EPISHIELD_STATE_DIR`.
 
