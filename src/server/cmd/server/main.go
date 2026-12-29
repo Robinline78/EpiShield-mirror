@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"epishield/server/internal/config"
 	"epishield/server/internal/database"
 	"epishield/server/internal/httpapi"
@@ -20,13 +22,31 @@ const (
 	shutdownTimeout   = 10 * time.Second
 )
 
+type command func(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, args []string) error
+
+var commands = map[string]command{
+	"serve":         runServe,
+	"create-admin":  runCreateAdmin,
+	"pairing-token": runPairingToken,
+}
+
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run() error {
+func run(args []string) error {
+	name := "serve"
+	if len(args) > 0 {
+		name = args[0]
+		args = args[1:]
+	}
+	cmd, ok := commands[name]
+	if !ok {
+		return fmt.Errorf("unknown command %q (available: serve, create-admin, pairing-token)", name)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -45,6 +65,11 @@ func run() error {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 	log.Println("migrations applied")
+
+	return cmd(ctx, cfg, pool, args)
+}
+
+func runServe(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, args []string) error {
 	api := httpapi.New(pool)
 	srv := newHTTPServer(cfg.ListenAddr, api.Routes())
 	return serve(ctx, srv)
