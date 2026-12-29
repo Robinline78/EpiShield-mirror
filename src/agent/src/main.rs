@@ -1,4 +1,10 @@
 mod config;
+// Not used yet: the probes (#9, #10) and the sender (#12) will build and send events.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the probes and the sender")
+)]
+mod event;
 mod heartbeat;
 
 use std::time::Duration;
