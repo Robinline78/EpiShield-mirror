@@ -20,6 +20,9 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/agents/pair", s.pairAgent)
+	mux.HandleFunc("POST /api/v1/agents/heartbeat", s.requireAgent(s.heartbeat))
+	// TODO(#26): require a logged-in user, this route is public for now.
+	mux.HandleFunc("GET /api/v1/agents", s.listAgents)
 	return mux
 }
 
