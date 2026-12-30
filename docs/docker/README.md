@@ -52,7 +52,7 @@ docker compose up -d --build
 | Commande | Ce qui démarre |
 |---|---|
 | `docker compose up -d --build` | Base + serveur |
-| `docker compose --profile agent up -d --build` | Base + serveur + agent de dev |
+| `docker compose --profile agent up -d --build` | Base + serveur + agent de dev, à [appairer](#appairer-lagent) au premier démarrage |
 | `docker compose up -d db` | Base seule |
 
 L'API répond sur <http://localhost:8080>.
@@ -203,15 +203,42 @@ Montages :
 
 | Source (hôte) | Cible (conteneur) | Mode | Rôle |
 |---|---|---|---|
-| `agent-cache` (volume) | `/var/lib/epishield` | lecture/écriture | Cache SQLite hors-ligne ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
+| `agent-cache` (volume) | `/var/lib/epishield` | lecture/écriture | Jeton d'agent (`agent_token`, permissions 600) et cache SQLite hors-ligne ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
 | `/proc` | `/host/proc` | lecture seule | Processus de la machine hôte (pas seulement ceux du conteneur) |
 | `/run/udev` | `/run/udev` | lecture seule | Informations sur les périphériques (USB) |
 | `./src/agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
 
-Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git. L'agent le surveille avec ses sous-dossiers (`EPISHIELD_WATCH_PATHS=/watched`) et affiche chaque événement dans ses logs, en attendant l'envoi au serveur :
+#### Appairer l'agent
+
+Au premier démarrage, l'agent échange un jeton d'appairage contre son jeton d'agent ([ADR-0013](../adr/0013-appairage-des-agents.md)). Le jeton d'appairage est valable 15 minutes et ne sert qu'une fois.
 
 ```bash
-docker compose --profile agent up -d --build
+docker compose up -d --build
+
+# Une seule fois : créer un administrateur
+docker compose exec -e EPISHIELD_ADMIN_PASSWORD='un-mot-de-passe-long' server /server create-admin admin@example.com
+
+# Générer un jeton et démarrer l'agent avec
+EPISHIELD_PAIRING_TOKEN=$(docker compose exec -T server /server pairing-token admin@example.com) \
+  docker compose --profile agent up -d --build agent
+docker compose --profile agent logs agent
+# Pairing: paired as agent d2736f53-…
+```
+
+Le jeton d'agent est enregistré dans le volume `agent-cache` : les démarrages suivants n'ont plus besoin du jeton d'appairage, qui est alors ignoré. Pour appairer à nouveau l'agent de dev, arrêter l'agent, supprimer son volume, puis générer un nouveau jeton :
+
+```bash
+docker compose --profile agent rm -sf agent
+docker volume rm epishield-mirror_agent-cache    # préfixe : nom du dossier du projet
+```
+
+Hors conteneur, `EPISHIELD_STATE_DIR` doit désigner un dossier accessible en écriture, par exemple `./state` dans `src/agent/.env` (dossier ignoré par Git).
+
+#### Tester la sonde fichiers
+
+Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git. L'agent le surveille avec ses sous-dossiers (`EPISHIELD_WATCH_PATHS=/watched`) et affiche chaque événement dans ses logs, en attendant l'envoi au serveur. Une fois l'agent appairé :
+
+```bash
 echo hello > src/agent/watched/a.txt
 docker compose --profile agent logs agent
 # event: {"id":"…","probe":"file","action":"created",…,"details":{"path":"/watched/a.txt","sha256":"5891b5b5…"}}
@@ -293,7 +320,7 @@ src/agent/
 | Volume | Contenu | Supprimé par |
 |---|---|---|
 | `db-data` | Données PostgreSQL | `docker compose down -v` |
-| `agent-cache` | Cache SQLite de l'agent | `docker compose down -v` |
+| `agent-cache` | Jeton d'agent et cache SQLite de l'agent. Sans lui, l'agent doit être appairé à nouveau | `docker compose down -v` |
 
 Les volumes sont gérés par Docker, en dehors du dossier du projet. `docker compose down` les conserve.
 
@@ -354,6 +381,9 @@ Il attend que `db` soit `healthy`. Vérifier avec `docker compose ps` et `docker
 
 **L'agent ne voit pas le serveur**
 Utiliser l'URL `http://server:8080` (nom du service), pas `localhost`, qui désigne le conteneur de l'agent lui-même.
+
+**L'agent redémarre en boucle**
+Lire ses logs : `docker compose --profile agent logs agent`. `this machine is not paired` : aucun jeton n'est configuré. `pairing token invalid, expired or already used` : le jeton a plus de 15 minutes ou a déjà servi. Dans les deux cas, [appairer l'agent](#appairer-lagent) avec un nouveau jeton. Si le serveur est seulement injoignable, l'agent ne s'arrête pas : il réessaie avec un délai croissant, jusqu'à 60 secondes.
 
 **Aucun shell dans les conteneurs server/agent**
 C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug src/server/`.

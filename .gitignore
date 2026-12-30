@@ -1,4 +1,5 @@
 .env
 src/agent/watched/
 src/agent/target/
+src/agent/state/
 .vscode

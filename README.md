@@ -99,8 +99,9 @@ cp .env.example .env
 openssl rand -base64 48
 
 docker compose up -d --build                    # base + serveur
-docker compose --profile agent up -d --build    # base + serveur + agent de dev
 ```
+
+L'agent de dev doit être appairé à son premier démarrage : voir [Appairer l'agent](docs/docker/README.md#appairer-lagent).
 
 L'API répond sur <http://localhost:8080>. Vérifier son état :
 
