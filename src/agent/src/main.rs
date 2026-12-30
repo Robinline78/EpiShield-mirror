@@ -11,11 +11,6 @@ mod heartbeat;
 mod host;
 mod pairing;
 mod token_store;
-// Not started yet: wired in main once the probe is complete (#10).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "started in main at the end of #10")
-)]
 mod usb;
 
 use api::ApiClient;
@@ -119,7 +114,13 @@ async fn main() {
         }
     };
 
-    // Rajouter detection USB
+    let mut usb = match usb::spawn(&config.proc_path, events_tx.clone()) {
+        Ok(task) => task,
+        Err(e) => {
+            eprintln!("USB: cannot listen for uevents: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Only the probes hold a sender: the channel closes if they all stop.
     drop(events_tx);
@@ -145,11 +146,16 @@ async fn main() {
             eprintln!("FIM probe stopped unexpectedly: {res:?}");
             std::process::exit(1);
         }
+        res = &mut usb => {
+            eprintln!("USB probe stopped unexpectedly: {res:?}");
+            std::process::exit(1);
+        }
     }
 
     hb.abort();
     if let Some(fim) = fim {
         fim.abort();
     }
+    usb.abort();
     printer.abort();
 }
