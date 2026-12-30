@@ -28,13 +28,29 @@ impl Config {
             Err(e) => return Err(format!("failed to read {env_file}: {e}")),
         };
 
-        Self::from_lookup(|key| env::var(key).ok().or_else(|| file_vars.get(key).cloned()))
+        Self::from_sources(|key| env::var(key).ok(), &file_vars)
+    }
+
+    /// An empty variable counts as unset, so the file value is used.
+    fn from_sources(
+        env_lookup: impl Fn(&str) -> Option<String>,
+        file_vars: &HashMap<String, String>,
+    ) -> Result<Self, String> {
+        Self::from_lookup(|key| {
+            env_lookup(key)
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| file_vars.get(key).cloned())
+        })
     }
 
     /// Builds the config from any key -> value source (environment, map in tests).
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         // An empty variable counts as unset (compose passes `${VAR:-}` as "").
-        let get = |key: &str| lookup(key).filter(|v| !v.is_empty());
+        let get = |key: &str| {
+            lookup(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
 
         let server_url = get("EPISHIELD_SERVER_URL").unwrap_or_else(|| DEFAULT_SERVER_URL.into());
         if !server_url.starts_with("http://") && !server_url.starts_with("https://") {
@@ -164,6 +180,29 @@ mod tests {
     #[test]
     fn invalid_watch_recursive_is_rejected() {
         assert!(config_from(&[("EPISHIELD_WATCH_RECURSIVE", "ture")]).is_err());
+    }
+
+    #[test]
+    fn environment_wins_over_the_file_unless_empty() {
+        let file_vars = HashMap::from([
+            ("EPISHIELD_SERVER_URL".into(), "http://file:1".into()),
+            ("EPISHIELD_PAIRING_TOKEN".into(), "from-file".into()),
+        ]);
+        let env_lookup = |key: &str| match key {
+            "EPISHIELD_SERVER_URL" => Some("http://env:1".to_string()),
+            "EPISHIELD_PAIRING_TOKEN" => Some(String::new()),
+            _ => None,
+        };
+
+        let config = Config::from_sources(env_lookup, &file_vars).unwrap();
+        assert_eq!(config.server_url, "http://env:1");
+        assert_eq!(config.pairing_token.as_deref(), Some("from-file"));
+    }
+
+    #[test]
+    fn spaces_around_values_are_ignored() {
+        let config = config_from(&[("EPISHIELD_PAIRING_TOKEN", " token\n")]).unwrap();
+        assert_eq!(config.pairing_token.as_deref(), Some("token"));
     }
 
     #[test]
