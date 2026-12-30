@@ -57,6 +57,11 @@ impl Uevent {
         self.var("SUBSYSTEM") == Some("block") && self.var("DEVTYPE") == Some("disk")
     }
 
+    /// Sent on request of a program ("udevadm trigger"), not by a real change.
+    pub fn is_synthetic(&self) -> bool {
+        self.var("SYNTH_UUID").is_some()
+    }
+
     /// Name of the device in "/dev", e.g. "sdb".
     pub fn devname(&self) -> Option<&str> {
         self.var("DEVNAME")
