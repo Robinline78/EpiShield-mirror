@@ -44,7 +44,6 @@ services:
     volumes:
       - agent-cache:/var/lib/epishield
       - /proc:/host/proc:ro
-      - /run/udev:/run/udev:ro
       - ./src/agent/watched:/watched
     depends_on:
       - server

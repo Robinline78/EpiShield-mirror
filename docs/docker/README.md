@@ -204,8 +204,7 @@ Montages :
 | Source (hôte) | Cible (conteneur) | Mode | Rôle |
 |---|---|---|---|
 | `agent-cache` (volume) | `/var/lib/epishield` | lecture/écriture | Jeton d'agent (`agent_token`, permissions 600) et cache SQLite hors-ligne ([ADR-0007](../adr/0007-communication-agent-serveur.md)) |
-| `/proc` | `/host/proc` | lecture seule | Processus de la machine hôte (pas seulement ceux du conteneur) |
-| `/run/udev` | `/run/udev` | lecture seule | Informations sur les périphériques (USB) |
+| `/proc` | `/host/proc` | lecture seule | Processus et points de montage de la machine hôte (pas seulement ceux du conteneur) |
 | `./src/agent/watched` | `/watched` | lecture/écriture | Dossier de test surveillé par inotify |
 
 #### Appairer l'agent
@@ -245,6 +244,23 @@ docker compose --profile agent logs agent
 ```
 
 Un fichier créé donne un seul `created`, avec l'empreinte du contenu écrit. Une écriture dans un fichier existant donne `modified`, une suppression ou un déplacement hors du dossier donne `deleted`. Les chemins sont ceux du conteneur (`/watched/…`).
+
+#### Tester la sonde USB
+
+La sonde écoute les messages du noyau (uevents) et ne signale que les supports de stockage USB. Elle démarre toujours, sans configuration ni montage supplémentaire. Brancher une clé, attendre quelques secondes, la retirer, puis lire les logs :
+
+```bash
+docker compose --profile agent logs agent
+# USB: listening, 0 storage device(s) already plugged
+# event: {"id":"…","probe":"usb","action":"plugged",…,"details":{"mount_point":"/run/media/alice/CLE","name":"SanDisk Cruzer Blade","product_id":"5567","serial":"4C53…","vendor_id":"0781"}}
+# event: {"id":"…","probe":"usb","action":"removed",…}
+```
+
+- `plugged` est envoyé dès que la clé est montée, ou au bout de 5 secondes avec `mount_point` à `null` si elle ne l'est pas. Une clé chiffrée (LUKS) a toujours `mount_point` à `null`.
+- Une clé déjà branchée au démarrage de l'agent ne donne pas de `plugged`, mais son retrait donne bien `removed`.
+- Avec Docker rootless ou Podman rootless, le conteneur ne reçoit pas les uevents : lancer l'agent hors conteneur.
+
+#### Chemins de l'hôte
 
 Dans le conteneur, l'agent lit `/host/proc` (et non `/proc`) grâce à `EPISHIELD_PROC_PATH`, et écrit son état dans le volume `agent-cache` via `EPISHIELD_STATE_DIR`.
 
@@ -312,7 +328,7 @@ src/agent/
 |---|---|---|
 | Langage | Go | Rust |
 | Image finale | `distroless/static-debian12:nonroot` | `distroless/static-debian12` |
-| Utilisateur | non-root | root (nécessaire pour lire `/proc` et udev de l'hôte) |
+| Utilisateur | non-root | root (nécessaire pour lire tout le `/proc` de l'hôte) |
 | Port exposé | 8080 | aucun |
 
 ## Volumes et données
@@ -393,5 +409,5 @@ C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou co
 - **HTTP au lieu de HTTPS** entre l'agent et le serveur : l'[ADR-0007](../adr/0007-communication-agent-serveur.md) impose HTTPS. Il faudra ajouter TLS au serveur ou un reverse proxy (Caddy, Traefik, Nginx) avant la production.
 - **Pas de dashboard** : le service Angular ([ADR-0012](../adr/0012-dashboard-angular.md)) reste à ajouter.
 - **Pas de migrations automatiques** : le schéma versionné ([ADR-0004](../adr/0004-base-postgresql.md)) devra être appliqué au démarrage du serveur ou par un service dédié.
-- **udev sous WSL** : WSL ne remonte pas les périphériques USB par défaut ; dans ce cas, l'agent conteneurisé ne sert qu'à tester inotify et `/proc`.
+- **USB sous WSL** : WSL ne remonte pas les périphériques USB par défaut ; la sonde USB démarre, mais ne détecte rien. La tester sur une machine Linux.
 - **Configuration de dev** : les ports exposés et `sslmode=disable` conviennent au local. Une configuration de production séparée sera nécessaire.
