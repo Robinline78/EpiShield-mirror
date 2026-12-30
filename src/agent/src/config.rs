@@ -86,7 +86,7 @@ fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
 
 /// Parses `KEY=VALUE` lines. Ignores empty lines and `#` comments,
 /// accepts an optional `export ` prefix and quotes around the value.
-fn parse_env_file(content: &str) -> Result<HashMap<String, String>, String> {
+pub fn parse_env_file(content: &str) -> Result<HashMap<String, String>, String> {
     let mut vars = HashMap::new();
 
     for (i, line) in content.lines().enumerate() {

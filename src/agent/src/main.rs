@@ -13,6 +13,12 @@ mod config;
 mod event;
 mod fim;
 mod heartbeat;
+// Not used yet: wired in main at the end of #11.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the pairing at the end of #11")
+)]
+mod host;
 
 use event::Event;
 use std::time::Duration;
