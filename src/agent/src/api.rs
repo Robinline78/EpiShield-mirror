@@ -30,6 +30,13 @@ pub enum ApiError {
     Network(reqwest::Error),
 }
 
+impl ApiError {
+    /// True if the same request may succeed later.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, ApiError::Server(_) | ApiError::Network(_))
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -70,7 +77,7 @@ struct PairRequest<'a> {
     host: &'a HostInfo,
 }
 
-/// No `Debug`: the token must not end up in the logs.
+/// No "Debug": the token must not end up in the logs.
 #[derive(Deserialize)]
 pub struct PairResponse {
     pub agent_id: Uuid,
@@ -123,7 +130,7 @@ impl ApiClient {
         }
     }
 
-    /// Sends `body` as JSON to `route` (e.g. `/agents/pair`).
+    /// Sends "body" as JSON to "route" (e.g. "/agents/pair").
     /// Any status other than 2xx is an error.
     async fn post(&self, route: &str, body: &impl Serialize) -> Result<Response, ApiError> {
         let response = self
@@ -160,7 +167,7 @@ mod tests {
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// Error returned when the server answers with `response`.
+    /// Error returned when the server answers with "response".
     async fn error_for(response: ResponseTemplate) -> ApiError {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -274,7 +281,7 @@ mod tests {
         }
     }
 
-    /// Result of `pair` when the server answers with `response`.
+    /// Result of "pair" when the server answers with "response".
     async fn pair_with(response: ResponseTemplate) -> Result<PairResponse, ApiError> {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

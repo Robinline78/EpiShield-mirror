@@ -5,11 +5,18 @@ use crate::api::{ApiClient, ApiError};
 use crate::host::HostInfo;
 use crate::token_store::TokenStore;
 use std::error::Error;
+use std::time::Duration;
 use std::{fmt, io};
-use uuid::Uuid;
+
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub enum PairingError {
+    /// The saved agent token exists but cannot be read.
+    Unreadable(io::Error),
+    /// Not paired yet, and no pairing token is configured.
+    NoToken,
     /// The agent token could not be saved. Detected before calling the server.
     NotWritable(io::Error),
     /// 401: the server does not say if the token is unknown, expired or used.
@@ -22,6 +29,12 @@ pub enum PairingError {
 impl fmt::Display for PairingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            PairingError::Unreadable(e) => write!(f, "cannot read the agent token: {e}"),
+            PairingError::NoToken => write!(
+                f,
+                "this machine is not paired: generate a pairing token on the server \
+                 and set EPISHIELD_PAIRING_TOKEN"
+            ),
             PairingError::NotWritable(e) => write!(
                 f,
                 "cannot write the agent token, the pairing token was not used: {e}"
@@ -42,19 +55,51 @@ impl fmt::Display for PairingError {
 
 impl Error for PairingError {}
 
-pub struct PairedAgent {
-    pub id: Uuid,
-    pub token: String,
+/// Agent token of this machine: the saved one, or a new one obtained with
+/// "pairing_token" on the first start. Waits for the server if it is
+/// unavailable. Once paired, the pairing token is ignored.
+pub async fn load_or_pair(
+    client: &ApiClient,
+    store: &TokenStore,
+    pairing_token: Option<&str>,
+    host: &HostInfo,
+) -> Result<String, PairingError> {
+    if let Some(token) = store.load().map_err(PairingError::Unreadable)? {
+        println!("Pairing: agent token found, already paired");
+        return Ok(token);
+    }
+    let pairing_token = pairing_token.ok_or(PairingError::NoToken)?;
+    pair_with_retry(client, store, pairing_token, host, FIRST_RETRY_DELAY).await
 }
 
-/// Pairs this machine and saves its agent token, replacing any previous one.
-/// On failure, the previous token is kept.
-pub async fn pair(
+/// Only retries when the server is unavailable: a refused token stays refused.
+async fn pair_with_retry(
     client: &ApiClient,
     store: &TokenStore,
     pairing_token: &str,
     host: &HostInfo,
-) -> Result<PairedAgent, PairingError> {
+    mut delay: Duration,
+) -> Result<String, PairingError> {
+    loop {
+        match pair(client, store, pairing_token, host).await {
+            Err(PairingError::Api(e)) if e.is_transient() => {
+                eprintln!("Pairing: {e}, new attempt in {} s", delay.as_secs());
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Pairs this machine and saves its agent token, replacing any previous one.
+/// On failure, the previous token is kept.
+async fn pair(
+    client: &ApiClient,
+    store: &TokenStore,
+    pairing_token: &str,
+    host: &HostInfo,
+) -> Result<String, PairingError> {
     // The pairing token works only once: do not waste it.
     store.check_writable().map_err(PairingError::NotWritable)?;
 
@@ -70,10 +115,8 @@ pub async fn pair(
     store
         .save(&paired.agent_token)
         .map_err(PairingError::NotSaved)?;
-    Ok(PairedAgent {
-        id: paired.agent_id,
-        token: paired.agent_token,
-    })
+    println!("Pairing: paired as agent {}", paired.agent_id);
+    Ok(paired.agent_token)
 }
 
 #[cfg(test)]
@@ -90,7 +133,7 @@ mod tests {
         state_dir: &Path,
         response: ResponseTemplate,
         calls: u64,
-    ) -> Result<PairedAgent, PairingError> {
+    ) -> Result<String, PairingError> {
         let server = MockServer::start().await;
         Mock::given(path("/api/v1/agents/pair"))
             .respond_with(response)
@@ -98,12 +141,15 @@ mod tests {
             .mount(&server)
             .await;
         let client = ApiClient::new(&server.uri()).unwrap();
-        let host = HostInfo {
+        pair(&client, &TokenStore::new(state_dir), "one-time", &host()).await
+    }
+
+    fn host() -> HostInfo {
+        HostInfo {
             hostname: "pc-01".into(),
             os: None,
             agent_version: "0.1.0",
-        };
-        pair(&client, &TokenStore::new(state_dir), "one-time", &host).await
+        }
     }
 
     fn success() -> ResponseTemplate {
@@ -117,10 +163,9 @@ mod tests {
         let store = TokenStore::new(dir.path());
         store.save("old").unwrap();
 
-        let agent = pair_with(dir.path(), success(), 1).await.ok().unwrap();
+        let token = pair_with(dir.path(), success(), 1).await.unwrap();
 
-        assert_eq!(agent.id.to_string(), AGENT_ID);
-        assert_eq!(agent.token, "new");
+        assert_eq!(token, "new");
         assert_eq!(store.load().unwrap().as_deref(), Some("new"));
     }
 
@@ -160,5 +205,77 @@ mod tests {
         // 0 calls expected: checked when the mock server is dropped.
         let result = pair_with(&file.join("state"), success(), 0).await;
         assert!(matches!(result, Err(PairingError::NotWritable(_))));
+    }
+
+    #[tokio::test]
+    async fn saved_token_is_used_without_calling_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        store.save("saved").unwrap();
+        let server = MockServer::start().await;
+        let client = ApiClient::new(&server.uri()).unwrap();
+
+        // With or without a pairing token still configured.
+        for pairing_token in [None, Some("one-time")] {
+            let token = load_or_pair(&client, &store, pairing_token, &host())
+                .await
+                .unwrap();
+            assert_eq!(token, "saved");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn first_start_without_pairing_token_explains_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        let client = ApiClient::new("http://localhost:1").unwrap();
+
+        let error = load_or_pair(&client, &store, None, &host())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PairingError::NoToken));
+        assert!(error.to_string().contains("EPISHIELD_PAIRING_TOKEN"));
+    }
+
+    #[tokio::test]
+    async fn retries_until_the_server_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/agents/pair"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/v1/agents/pair"))
+            .respond_with(success())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri()).unwrap();
+
+        let delay = Duration::from_millis(1);
+        let token = pair_with_retry(&client, &store, "one-time", &host(), delay)
+            .await
+            .unwrap();
+        assert_eq!(token, "new");
+    }
+
+    #[tokio::test]
+    async fn refused_token_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/agents/pair"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri()).unwrap();
+
+        let result = load_or_pair(&client, &store, Some("one-time"), &host()).await;
+        assert!(matches!(result, Err(PairingError::Refused)));
     }
 }

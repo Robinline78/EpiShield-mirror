@@ -1,8 +1,3 @@
-// Not used yet: wired in main at the end of #11.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the pairing at the end of #11")
-)]
 mod api;
 mod config;
 // Not used yet: the probes (#9, #10) and the sender (#12) will build and send events.
@@ -13,27 +8,15 @@ mod config;
 mod event;
 mod fim;
 mod heartbeat;
-// Not used yet: wired in main at the end of #11.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the pairing at the end of #11")
-)]
 mod host;
-// Not used yet: wired in main at the end of #11.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the pairing at the end of #11")
-)]
 mod pairing;
-// Not used yet: wired in main at the end of #11.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the pairing at the end of #11")
-)]
 mod token_store;
 
+use api::ApiClient;
 use event::Event;
+use host::HostInfo;
 use std::time::Duration;
+use token_store::TokenStore;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -76,6 +59,41 @@ async fn main() {
         config.watch_paths,
         config.watch_recursive,
     );
+
+    if config.server_url.starts_with("http://") {
+        eprintln!("Warning: the server URL uses http, tokens are sent in clear (development only)");
+    }
+
+    let client = match ApiClient::new(&config.server_url) {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("Cannot create the HTTP client: {e}");
+            std::process::exit(1);
+        }
+    };
+    let host = match HostInfo::read() {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("Cannot read the hostname: {e}");
+            std::process::exit(1);
+        }
+    };
+    let store = TokenStore::new(&config.state_dir);
+
+    // May wait for the server: stays interruptible.
+    let paired = tokio::select! {
+        res = pairing::load_or_pair(&client, &store, config.pairing_token.as_deref(), &host) => res,
+        _ = sigint.recv() => return println!("Ctrl+C received, agent stopped"),
+        _ = sigterm.recv() => return println!("SIGTERM received, agent stopped"),
+    };
+    // Will authenticate the heartbeat (#13) and the events (#12).
+    let _agent_token = match paired {
+        Ok(token) => token,
+        Err(e) => {
+            eprintln!("Pairing: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // The heartbeat runs in its own task.
     let mut hb = tokio::spawn(heartbeat::run(Duration::from_secs(30)));
