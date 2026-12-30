@@ -1,10 +1,12 @@
 //! HTTP client for the server API (see docs/api/agent-serveur.md).
 
+use crate::host::HostInfo;
 use reqwest::{Client, Response, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
+use uuid::Uuid;
 
 const API_PREFIX: &str = "/api/v1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,6 +24,8 @@ pub enum ApiError {
     Server(StatusCode),
     /// Any status the contract does not define.
     Unexpected(StatusCode),
+    /// Success status, but a body that does not follow the contract.
+    InvalidResponse,
     /// No response: connection refused, DNS, TLS, timeout...
     Network(reqwest::Error),
 }
@@ -36,6 +40,7 @@ impl fmt::Display for ApiError {
             ApiError::Unexpected(status) => {
                 write!(f, "unexpected response from the server ({status})")
             }
+            ApiError::InvalidResponse => write!(f, "invalid response body from the server"),
             ApiError::Network(e) => {
                 // reqwest hides the actual cause (e.g. "connection refused") in its sources.
                 write!(f, "cannot reach the server: {e}")?;
@@ -56,6 +61,21 @@ impl Error for ApiError {}
 #[derive(Deserialize)]
 struct ErrorBody {
     error: String,
+}
+
+#[derive(Serialize)]
+struct PairRequest<'a> {
+    pairing_token: &'a str,
+    #[serde(flatten)]
+    host: &'a HostInfo,
+}
+
+/// No `Debug`: the token must not end up in the logs.
+#[derive(Deserialize)]
+pub struct PairResponse {
+    pub agent_id: Uuid,
+    /// Sent only once by the server.
+    pub agent_token: String,
 }
 
 pub struct ApiClient {
@@ -81,6 +101,26 @@ impl ApiClient {
             http,
             base_url: format!("{}{API_PREFIX}", server_url.trim_end_matches('/')),
         })
+    }
+
+    /// Exchanges a single-use pairing token for an agent token.
+    pub async fn pair(
+        &self,
+        pairing_token: &str,
+        host: &HostInfo,
+    ) -> Result<PairResponse, ApiError> {
+        let request = PairRequest {
+            pairing_token,
+            host,
+        };
+        let response = self.post("/agents/pair", &request).await?;
+
+        match response.json::<PairResponse>().await {
+            Ok(paired) if !paired.agent_token.trim().is_empty() => Ok(paired),
+            Ok(_) => Err(ApiError::InvalidResponse),
+            Err(e) if e.is_decode() => Err(ApiError::InvalidResponse),
+            Err(e) => Err(ApiError::Network(e)),
+        }
     }
 
     /// Sends `body` as JSON to `route` (e.g. `/agents/pair`).
@@ -224,5 +264,59 @@ mod tests {
         let error = client.post("/test", &json!({})).await.unwrap_err();
         assert!(matches!(error, ApiError::Network(_)));
         assert!(error.to_string().contains("refused"), "{error}");
+    }
+
+    fn host() -> HostInfo {
+        HostInfo {
+            hostname: "pc-01".into(),
+            os: Some("Fedora Linux 43".into()),
+            agent_version: "0.1.0",
+        }
+    }
+
+    /// Result of `pair` when the server answers with `response`.
+    async fn pair_with(response: ResponseTemplate) -> Result<PairResponse, ApiError> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/pair"))
+            .and(body_json(json!({
+                "pairing_token": "one-time",
+                "hostname": "pc-01",
+                "os": "Fedora Linux 43",
+                "agent_version": "0.1.0",
+            })))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri()).unwrap();
+        client.pair("one-time", &host()).await
+    }
+
+    #[tokio::test]
+    async fn pair_follows_the_contract() {
+        let id = "0b8f8c1e-6c0e-4c3a-9d57-0f3f0a3f6b11";
+        // Unknown fields must be ignored.
+        let body = json!({ "agent_id": id, "agent_token": "secret", "new_field": 1 });
+
+        let paired = pair_with(ResponseTemplate::new(201).set_body_json(body))
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(paired.agent_id.to_string(), id);
+        assert_eq!(paired.agent_token, "secret");
+    }
+
+    #[tokio::test]
+    async fn pair_rejects_a_body_without_a_usable_token() {
+        let id = "0b8f8c1e-6c0e-4c3a-9d57-0f3f0a3f6b11";
+        for body in [
+            json!({ "agent_id": id }),
+            json!({ "agent_id": id, "agent_token": "" }),
+            json!("not an object"),
+        ] {
+            let result = pair_with(ResponseTemplate::new(201).set_body_json(&body)).await;
+            assert!(matches!(result, Err(ApiError::InvalidResponse)), "{body}");
+        }
     }
 }
