@@ -4,18 +4,20 @@ use super::hash::sha256_file;
 use super::watcher::{FileWatcher, RawEvent, RawKind};
 use crate::event::{Details, Event, EventKind, FileAction};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 pub struct FimProbe<W> {
     watcher: W,
     recursive: bool,
-    /// Files created but not closed yet: their `created` event is sent
-    /// at `ClosedWrite`, so the hash is the one of the written content.
-    pending_created: HashSet<PathBuf>,
+    /// Every file present in the watched directories, with its last reported
+    /// hash (`None` if never hashed). inotify does not tell if a file existed
+    /// before: this is what separates `created` from `modified`.
+    known: HashMap<PathBuf, Option<String>>,
 }
 
 impl<W: FileWatcher> FimProbe<W> {
@@ -23,17 +25,22 @@ impl<W: FileWatcher> FimProbe<W> {
         FimProbe {
             watcher,
             recursive,
-            pending_created: HashSet::new(),
+            known: HashMap::new(),
         }
     }
 
     /// Starts watching `dir`, and its sub-directories when recursive.
     /// Files already present are not reported.
     pub fn add_root(&mut self, dir: &Path) -> io::Result<()> {
-        self.watcher.watch(dir)?;
-        if self.recursive {
-            self.watch_tree(dir, &mut Vec::new());
-        }
+        // Events carry absolute paths, and a root may be a symlink
+        // (inotify is told not to follow them).
+        let dir = fs::canonicalize(dir)?;
+        self.watcher.watch(&dir)?;
+
+        let mut files = Vec::new();
+        self.scan(&dir, &mut files);
+        self.known
+            .extend(files.into_iter().map(|file| (file, None)));
         Ok(())
     }
 
@@ -55,24 +62,12 @@ impl<W: FileWatcher> FimProbe<W> {
         }
 
         match raw.kind {
-            RawKind::Created if is_regular_file(&raw.path) => {
-                self.pending_created.insert(raw.path);
-                Vec::new()
+            RawKind::Created if waits_for_close(&raw.path) => Vec::new(),
+            RawKind::Created | RawKind::ClosedWrite | RawKind::MovedIn => {
+                self.report_content(raw.path).await.into_iter().collect()
             }
-            // Symlink, fifo...: no ClosedWrite will follow.
-            RawKind::Created => vec![file_event(FileAction::Created, &raw.path, None)],
-            RawKind::ClosedWrite => {
-                let action = if self.pending_created.remove(&raw.path) {
-                    FileAction::Created
-                } else {
-                    FileAction::Modified
-                };
-                vec![hashed_event(action, raw.path).await]
-            }
-            // A move does not trigger ClosedWrite: hash it now.
-            RawKind::MovedIn => vec![hashed_event(FileAction::Created, raw.path).await],
             RawKind::Deleted | RawKind::MovedOut => {
-                self.pending_created.remove(&raw.path);
+                self.known.remove(&raw.path);
                 vec![file_event(FileAction::Deleted, &raw.path, None)]
             }
         }
@@ -85,6 +80,7 @@ impl<W: FileWatcher> FimProbe<W> {
     /// event for its files, so it is reported itself as deleted.
     async fn handle_dir(&mut self, raw: RawEvent) -> Vec<Event> {
         if raw.kind == RawKind::MovedOut {
+            self.known.retain(|path, _| !path.starts_with(&raw.path));
             return vec![file_event(FileAction::Deleted, &raw.path, None)];
         }
         if !self.recursive || !matches!(raw.kind, RawKind::Created | RawKind::MovedIn) {
@@ -96,18 +92,31 @@ impl<W: FileWatcher> FimProbe<W> {
         }
 
         let mut files = Vec::new();
-        self.watch_tree(&raw.path, &mut files);
+        self.scan(&raw.path, &mut files);
 
         let mut events = Vec::with_capacity(files.len());
         for file in files {
-            events.push(hashed_event(FileAction::Created, file).await);
+            events.extend(self.report_content(file).await);
         }
         events
     }
 
-    /// Watches every sub-directory of `dir` and collects the other entries
-    /// in `files`. Symlinks to directories are not followed (no loops).
-    fn watch_tree(&mut self, dir: &Path, files: &mut Vec<PathBuf>) {
+    /// Hashes a file and reports it as created or modified. `None` when its
+    /// content was already reported: rewritten with the same content, or
+    /// found by `scan` and also notified by inotify.
+    async fn report_content(&mut self, path: PathBuf) -> Option<Event> {
+        let sha256 = hash(&path).await;
+        let action = match self.known.insert(path.clone(), sha256.clone()) {
+            None => FileAction::Created,
+            Some(previous) if previous.is_some() && previous == sha256 => return None,
+            Some(_) => FileAction::Modified,
+        };
+        Some(file_event(action, &path, sha256))
+    }
+
+    /// Collects the files of `dir` in `files`. When recursive, also watches
+    /// and scans its sub-directories. Symlinks are not followed (no loops).
+    fn scan(&mut self, dir: &Path, files: &mut Vec<PathBuf>) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -125,34 +134,46 @@ impl<W: FileWatcher> FimProbe<W> {
                 files.push(path);
                 continue;
             }
+            if !self.recursive {
+                continue;
+            }
             match self.watcher.watch(&path) {
-                Ok(()) => self.watch_tree(&path, files),
+                Ok(()) => self.scan(&path, files),
                 Err(e) => eprintln!("FIM: cannot watch {}: {e}", path.display()),
             }
         }
     }
 }
 
-/// Event with the file hash. A file that cannot be read (deleted
-/// meanwhile, permission denied) is still reported, without `sha256`.
-async fn hashed_event(action: FileAction, path: PathBuf) -> Event {
-    let sha256 = if is_regular_file(&path) {
-        let to_hash = path.clone();
-        match tokio::task::spawn_blocking(move || sha256_file(&to_hash)).await {
-            Ok(Ok(hash)) => Some(hash),
-            Ok(Err(e)) => {
-                eprintln!("FIM: cannot hash {}: {e}", path.display());
-                None
-            }
-            Err(e) => {
-                eprintln!("FIM: hashing task failed for {}: {e}", path.display());
-                None
-            }
+/// True if a new entry must be reported later, at `ClosedWrite`, once its
+/// content is written. Hard links, symlinks and fifos are never closed after
+/// being created: they are reported at once.
+fn waits_for_close(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_file() && meta.nlink() == 1,
+        // Already gone: its other events are in the queue.
+        Err(_) => true,
+    }
+}
+
+/// `None` if the content cannot be hashed: not a regular file, deleted
+/// meanwhile, permission denied, too large... The event is sent anyway.
+async fn hash(path: &Path) -> Option<String> {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let to_hash = path.to_path_buf();
+    match tokio::task::spawn_blocking(move || sha256_file(&to_hash)).await {
+        Ok(Ok(hash)) => Some(hash),
+        Ok(Err(e)) => {
+            eprintln!("FIM: cannot hash {}: {e}", path.display());
+            None
         }
-    } else {
-        None
-    };
-    file_event(action, &path, sha256)
+        Err(e) => {
+            eprintln!("FIM: hashing task failed for {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 fn file_event(action: FileAction, path: &Path, sha256: Option<String>) -> Event {
@@ -165,11 +186,6 @@ fn file_event(action: FileAction, path: &Path, sha256: Option<String>) -> Event 
         details.insert("sha256".into(), Value::String(hash));
     }
     Event::new(EventKind::File(action), details)
-}
-
-/// Regular file, without following symlinks.
-fn is_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 #[cfg(test)]
@@ -239,17 +255,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn existing_file_written_is_modified() {
+    async fn existing_file_is_modified_only_when_its_content_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
-        fs::write(&path, "hello").unwrap();
+        fs::write(&path, "old").unwrap();
         let mut probe = FimProbe::new(MockWatcher::default(), false);
+        probe.add_root(dir.path()).unwrap();
 
+        fs::write(&path, "hello").unwrap();
         let events = probe.handle(raw(RawKind::ClosedWrite, &path, false)).await;
         assert_eq!(
             summary(&events),
             [file(FileAction::Modified, &path, Some(HELLO_SHA256))]
         );
+
+        // Written again with the same content.
+        let events = probe.handle(raw(RawKind::ClosedWrite, &path, false)).await;
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn file_replaced_by_a_rename_is_modified() {
+        // How editors, `sed -i` or `useradd` write: temporary file, then rename.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("passwd");
+        fs::write(&path, "old").unwrap();
+        let mut probe = FimProbe::new(MockWatcher::default(), false);
+        probe.add_root(dir.path()).unwrap();
+
+        fs::write(&path, "hello").unwrap();
+        let events = probe.handle(raw(RawKind::MovedIn, &path, false)).await;
+        assert_eq!(
+            summary(&events),
+            [file(FileAction::Modified, &path, Some(HELLO_SHA256))]
+        );
+    }
+
+    #[tokio::test]
+    async fn hard_link_is_created_immediately_with_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&path, "hello").unwrap();
+        fs::hard_link(&path, &link).unwrap();
+        let mut probe = FimProbe::new(MockWatcher::default(), false);
+
+        let events = probe.handle(raw(RawKind::Created, &link, false)).await;
+        assert_eq!(summary(&events), [created(&link, Some(HELLO_SHA256))]);
     }
 
     #[tokio::test]
@@ -283,20 +335,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn created_then_deleted_before_close_is_not_pending_anymore() {
+    async fn file_written_again_after_its_deletion_is_created() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tmp.txt");
-        fs::write(&path, "").unwrap();
-        let mut probe = FimProbe::new(MockWatcher::default(), false);
-
-        probe.handle(raw(RawKind::Created, &path, false)).await;
-        probe.handle(raw(RawKind::Deleted, &path, false)).await;
-
-        // Same name written again later: it is a modification of nothing
-        // pending, not the end of the first creation.
+        let path = dir.path().join("a.txt");
         fs::write(&path, "hello").unwrap();
+        let mut probe = FimProbe::new(MockWatcher::default(), false);
+        probe.add_root(dir.path()).unwrap();
+
+        probe.handle(raw(RawKind::Deleted, &path, false)).await;
         let events = probe.handle(raw(RawKind::ClosedWrite, &path, false)).await;
-        assert_eq!(events[0].kind, EventKind::File(FileAction::Modified));
+        assert_eq!(summary(&events), [created(&path, Some(HELLO_SHA256))]);
     }
 
     #[tokio::test]
@@ -319,7 +367,7 @@ mod tests {
         let mut probe = FimProbe::new(MockWatcher::default(), false);
 
         let events = probe.handle(raw(RawKind::ClosedWrite, &path, false)).await;
-        assert_eq!(summary(&events), [file(FileAction::Modified, &path, None)]);
+        assert_eq!(summary(&events), [created(&path, None)]);
     }
 
     #[test]
@@ -339,6 +387,19 @@ mod tests {
         let mut watched = recursive.watcher.watched.clone();
         watched.sort();
         assert_eq!(watched, [dir.path().to_path_buf(), sub, deep]);
+    }
+
+    #[test]
+    fn symlinked_root_is_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let mut probe = FimProbe::new(MockWatcher::default(), false);
+        probe.add_root(&link).unwrap();
+        assert_eq!(probe.watcher.watched, [real]);
     }
 
     #[test]
@@ -364,6 +425,21 @@ mod tests {
             summary(&events),
             [created(&nested.join("f.txt"), Some(HELLO_SHA256))]
         );
+    }
+
+    #[tokio::test]
+    async fn file_found_by_the_scan_and_by_inotify_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let new_dir = dir.path().join("new");
+        let path = new_dir.join("f.txt");
+        fs::create_dir(&new_dir).unwrap();
+        fs::write(&path, "hello").unwrap();
+        let mut probe = FimProbe::new(MockWatcher::default(), true);
+
+        let mut events = probe.handle(raw(RawKind::Created, &new_dir, true)).await;
+        events.extend(probe.handle(raw(RawKind::Created, &path, false)).await);
+        events.extend(probe.handle(raw(RawKind::ClosedWrite, &path, false)).await);
+        assert_eq!(summary(&events), [created(&path, Some(HELLO_SHA256))]);
     }
 
     #[tokio::test]
