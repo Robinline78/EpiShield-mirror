@@ -10,6 +10,12 @@ mod fim;
 mod heartbeat;
 mod host;
 mod pairing;
+// Not started yet: wired in main once the sender is complete (#12).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "started in main at the end of #12")
+)]
+mod sender;
 mod token_store;
 mod usb;
 
