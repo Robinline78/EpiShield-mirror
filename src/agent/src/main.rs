@@ -11,6 +11,12 @@ mod heartbeat;
 mod host;
 mod pairing;
 mod token_store;
+// Not started yet: wired in main once the probe is complete (#10).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "started in main at the end of #10")
+)]
+mod usb;
 
 use api::ApiClient;
 use event::Event;
