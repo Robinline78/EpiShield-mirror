@@ -254,6 +254,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "inotify",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
