@@ -45,6 +45,10 @@ async fn wait_for(task: &mut Option<JoinHandle<()>>) -> Result<(), JoinError> {
 
 #[tokio::main]
 async fn main() {
+    // Registered first: a signal received during startup is not lost.
+    let mut sigint = signal(SignalKind::interrupt()).expect("Failed to listen for SIGINT");
+    let mut sigterm = signal(SignalKind::terminate()).expect("Failed to listen for SIGTERM");
+
     let config = match config::Config::from_env(".env") {
         Ok(config) => config,
         Err(e) => {
@@ -100,10 +104,8 @@ async fn main() {
         }
     });
 
-    let mut sigterm = signal(SignalKind::terminate()).expect("Failed to listen for SIGTERM");
-
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => println!("Ctrl+C received, agent stopped"),
+        _ = sigint.recv() => println!("Ctrl+C received, agent stopped"),
         _ = sigterm.recv() => println!("SIGTERM received, agent stopped"),
         res = &mut hb => {
             eprintln!("Heartbeat stopped unexpectedly: {res:?}");
