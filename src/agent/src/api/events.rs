@@ -30,7 +30,6 @@ impl ApiClient {
     /// Sends a batch of events, oldest first. The server accepts 1 to 500
     /// events and 1 MiB per batch: the caller must respect these limits.
     /// Sending the same batch twice is safe, the server ignores duplicates.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the sender (#12)"))]
     pub async fn send_events(
         &self,
         agent_token: &str,

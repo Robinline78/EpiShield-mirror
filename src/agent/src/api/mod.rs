@@ -5,6 +5,7 @@ mod events;
 mod pair;
 
 pub use error::ApiError;
+pub use events::{EventsResponse, RejectedEvent};
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, redirect};

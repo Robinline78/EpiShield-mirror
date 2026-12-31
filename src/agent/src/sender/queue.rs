@@ -9,8 +9,9 @@ const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// JSON around the events of a batch.
 const ENVELOPE_BYTES: usize = r#"{"events":[]}"#.len();
 
-/// Tens of thousands of events. Beyond that, the server has been unavailable
-/// for long: the agent must not take all the memory of the machine.
+/// About 50,000 file events, which take 4 times more in memory (65 MB).
+/// Beyond that, the server has been unavailable for long: the agent must not
+/// take all the memory of the machine.
 const MAX_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct EventQueue {
