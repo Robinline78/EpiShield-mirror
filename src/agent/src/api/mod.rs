@@ -2,6 +2,7 @@
 
 mod error;
 mod events;
+mod heartbeat;
 mod pair;
 
 pub use error::ApiError;

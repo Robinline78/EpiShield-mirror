@@ -1,32 +1,34 @@
 //! Sending loop: one batch at a time, sent again until the server has it.
 
 use super::queue::EventQueue;
+use crate::agent_token::AgentToken;
 use crate::api::{ApiClient, ApiError, EventsResponse, RejectedEvent};
 use crate::event::Event;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 #[derive(Clone, Copy)]
 struct Delays {
     /// Doubled after each failure in a row, up to "max_retry".
     first_retry: Duration,
     max_retry: Duration,
-    /// After a 401: only the administrator can solve it.
-    refused: Duration,
+    /// Lost events are reported this often while the token is refused,
+    /// which may last for days.
+    loss_report: Duration,
 }
 
 const DELAYS: Delays = Delays {
     first_retry: Duration::from_secs(2),
     max_retry: Duration::from_secs(60),
-    refused: Duration::from_secs(5 * 60),
+    loss_report: Duration::from_secs(5 * 60),
 };
 
 pub struct EventSender {
     client: Arc<ApiClient>,
-    agent_token: String,
+    agent_token: Arc<AgentToken>,
     inbox: Inbox,
     /// Batches to send before those of the queue, the next one at the end.
     unsent: Vec<Vec<Event>>,
@@ -37,13 +39,17 @@ pub struct EventSender {
 }
 
 impl EventSender {
-    pub fn new(client: Arc<ApiClient>, agent_token: String, events: mpsc::Receiver<Event>) -> Self {
+    pub fn new(
+        client: Arc<ApiClient>,
+        agent_token: Arc<AgentToken>,
+        events: mpsc::Receiver<Event>,
+    ) -> Self {
         Self::with_delays(client, agent_token, events, DELAYS)
     }
 
     fn with_delays(
         client: Arc<ApiClient>,
-        agent_token: String,
+        agent_token: Arc<AgentToken>,
         events: mpsc::Receiver<Event>,
         delays: Delays,
     ) -> Self {
@@ -65,12 +71,23 @@ impl EventSender {
     /// Runs until the probes are stopped and every event is sent.
     pub async fn run(mut self) {
         while let Some(batch) = self.next_batch().await {
-            let request = self.client.send_events(&self.agent_token, &batch);
+            self.wait_for_token().await;
+            let request = self.client.send_events(self.agent_token.secret(), &batch);
             let result = self.inbox.receive_during(request).await;
 
             if let Some(delay) = self.settle(batch, result) {
                 self.inbox.receive_during(sleep(delay)).await;
             }
+            self.inbox.report_lost();
+        }
+    }
+
+    /// Sends nothing while the token is refused: the heartbeat keeps asking
+    /// the server, and wakes the sender up once it is accepted.
+    async fn wait_for_token(&mut self) {
+        while self.agent_token.is_refused() {
+            let accepted = timeout(self.delays.loss_report, self.agent_token.accepted());
+            let _ = self.inbox.receive_during(accepted).await;
             self.inbox.report_lost();
         }
     }
@@ -111,16 +128,11 @@ impl EventSender {
                 eprintln!("Events: {e}, {} event(s) dropped", batch.len());
                 None
             }
-            Err(e @ ApiError::Unauthorized) => {
-                let delay = self.delays.refused;
-                eprintln!(
-                    "Events: {e}, this machine may have been revoked. Events are kept, \
-                     new attempt in {} s",
-                    delay.as_secs()
-                );
+            Err(ApiError::Unauthorized) => {
+                self.agent_token.mark_refused();
                 self.unsent.push(batch);
                 self.failing = true;
-                Some(delay)
+                None
             }
             // The server may have stored the batch even without a valid
             // response: it ignores the events it already has.
@@ -210,7 +222,6 @@ mod tests {
     use reqwest::StatusCode;
     use serde_json::{Value, json};
     use std::sync::Mutex;
-    use tokio::time::timeout;
     use uuid::Uuid;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -218,7 +229,7 @@ mod tests {
     const SHORT_DELAYS: Delays = Delays {
         first_retry: Duration::from_millis(10),
         max_retry: Duration::from_millis(40),
-        refused: Duration::from_millis(50),
+        loss_report: Duration::from_millis(50),
     };
 
     fn event() -> Event {
@@ -271,7 +282,11 @@ mod tests {
 
     fn sender(url: &str, events: mpsc::Receiver<Event>) -> EventSender {
         let client = Arc::new(ApiClient::new(url).unwrap());
-        EventSender::with_delays(client, "agent-secret".into(), events, SHORT_DELAYS)
+        EventSender::with_delays(client, token(), events, SHORT_DELAYS)
+    }
+
+    fn token() -> Arc<AgentToken> {
+        Arc::new(AgentToken::new("agent-secret".into()))
     }
 
     /// Sends "events", then stops the probes and waits for the sender.
@@ -297,9 +312,7 @@ mod tests {
         drop(tx);
 
         let client = Arc::new(ApiClient::new(&server.uri()).unwrap());
-        EventSender::new(client, "agent-secret".into(), rx)
-            .run()
-            .await;
+        EventSender::new(client, token(), rx).run().await;
         assert_eq!(received(&server).await, [ids(&events)]);
     }
 
@@ -307,15 +320,57 @@ mod tests {
     async fn same_batch_is_sent_again_until_the_server_accepts_it() {
         let server = server(|call, _| match call {
             0 => ResponseTemplate::new(503),
-            1 => ResponseTemplate::new(401),
             // A 200 that does not come from our server.
-            2 => ResponseTemplate::new(200).set_body_string("<html>"),
+            1 => ResponseTemplate::new(200).set_body_string("<html>"),
             _ => accepted(),
         })
         .await;
         let events = [event(), event()];
         send_all(&server, &events).await;
-        assert_eq!(received(&server).await, vec![ids(&events); 4]);
+        assert_eq!(received(&server).await, vec![ids(&events); 3]);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_while_the_token_is_refused() {
+        let server = server(|call, _| match call {
+            0 => ResponseTemplate::new(401),
+            _ => accepted(),
+        })
+        .await;
+        let (tx, rx) = mpsc::channel(1);
+        let sender = sender(&server.uri(), rx);
+        let token = sender.agent_token.clone();
+        let task = tokio::spawn(sender.run());
+
+        let first = event();
+        tx.send(first.clone()).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !token.is_refused() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the 401 was ignored");
+
+        // The probes continue, longer than every delay of the sender.
+        let others = [event(), event(), event()];
+        for event in &others {
+            tx.send(event.clone()).await.unwrap();
+        }
+        drop(tx);
+        sleep(Duration::from_millis(150)).await;
+        assert_eq!(received(&server).await.len(), 1);
+
+        token.mark_accepted();
+        timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the sender did not start again")
+            .unwrap();
+        let first = vec![first.id];
+        assert_eq!(
+            received(&server).await,
+            [first.clone(), first, ids(&others)]
+        );
     }
 
     #[tokio::test]
@@ -424,7 +479,6 @@ mod tests {
 
         let delays: Vec<u128> = (0..4).map(|_| fail(&mut sender, unavailable())).collect();
         assert_eq!(delays, [10, 20, 40, 40]);
-        assert_eq!(fail(&mut sender, ApiError::Unauthorized), 50);
 
         let response = EventsResponse {
             accepted: 1,
