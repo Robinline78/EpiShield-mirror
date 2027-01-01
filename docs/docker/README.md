@@ -235,30 +235,40 @@ Hors conteneur, `EPISHIELD_STATE_DIR` doit désigner un dossier accessible en é
 
 #### Tester la sonde fichiers
 
-Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git. L'agent le surveille avec ses sous-dossiers (`EPISHIELD_WATCH_PATHS=/watched`) et affiche chaque événement dans ses logs, en attendant l'envoi au serveur. Une fois l'agent appairé :
+Pour tester la détection de fichiers, créer ou modifier des fichiers dans `src/agent/watched/` sur la machine hôte. Ce dossier est ignoré par Git. L'agent le surveille avec ses sous-dossiers (`EPISHIELD_WATCH_PATHS=/watched`) et envoie chaque événement au serveur, qui l'enregistre dans la table `events`. Une fois l'agent appairé :
 
 ```bash
 echo hello > src/agent/watched/a.txt
-docker compose --profile agent logs agent
-# event: {"id":"…","probe":"file","action":"created",…,"details":{"path":"/watched/a.txt","sha256":"5891b5b5…"}}
+docker compose exec db psql -U epishield -d epishield \
+  -c "SELECT occurred_at, probe, action, details FROM events ORDER BY occurred_at DESC LIMIT 10"
+#  … | file | created | {"path": "/watched/a.txt", "sha256": "5891b5b5…"}
 ```
 
 Un fichier créé donne un seul `created`, avec l'empreinte du contenu écrit. Une écriture dans un fichier existant donne `modified`, une suppression ou un déplacement hors du dossier donne `deleted`. Les chemins sont ceux du conteneur (`/watched/…`).
 
 #### Tester la sonde USB
 
-La sonde écoute les messages du noyau (uevents) et ne signale que les supports de stockage USB. Elle démarre toujours, sans configuration ni montage supplémentaire. Brancher une clé, attendre quelques secondes, la retirer, puis lire les logs :
+La sonde écoute les messages du noyau (uevents) et ne signale que les supports de stockage USB. Elle démarre toujours, sans configuration ni montage supplémentaire. Brancher une clé, attendre quelques secondes, la retirer, puis lire les événements avec la même requête que ci-dessus :
 
-```bash
-docker compose --profile agent logs agent
-# USB: listening, 0 storage device(s) already plugged
-# event: {"id":"…","probe":"usb","action":"plugged",…,"details":{"mount_point":"/run/media/alice/CLE","name":"SanDisk Cruzer Blade","product_id":"5567","serial":"4C53…","vendor_id":"0781"}}
-# event: {"id":"…","probe":"usb","action":"removed",…}
+```
+ … | usb | removed | {"name": "SanDisk Cruzer Blade", "serial": "4C53…", "vendor_id": "0781", …}
+ … | usb | plugged | {"name": "SanDisk Cruzer Blade", "serial": "4C53…", "vendor_id": "0781", "product_id": "5567", "mount_point": "/run/media/alice/CLE"}
 ```
 
 - `plugged` est envoyé dès que la clé est montée, ou au bout de 5 secondes avec `mount_point` à `null` si elle ne l'est pas. Une clé chiffrée (LUKS) a toujours `mount_point` à `null`.
 - Une clé déjà branchée au démarrage de l'agent ne donne pas de `plugged`, mais son retrait donne bien `removed`.
 - Avec Docker rootless ou Podman rootless, le conteneur ne reçoit pas les uevents : lancer l'agent hors conteneur.
+
+#### Envoi des événements
+
+L'agent n'écrit rien dans ses logs quand un envoi réussit, seulement les problèmes et le retour à la normale.
+
+| Situation | Comportement |
+|---|---|
+| Serveur injoignable | Les événements restent en mémoire et sont renvoyés dans l'ordre. Nouvel essai après 2 s, puis de plus en plus espacé, jusqu'à 60 s |
+| Jeton d'agent refusé (`401`) | Les événements restent en mémoire, nouvel essai toutes les 5 minutes |
+| File pleine (16 Mio, environ 50 000 événements) | Les plus anciens sont perdus, leur nombre est écrit dans les logs |
+| Arrêt de l'agent | Il a 5 secondes pour envoyer les derniers événements. Ce qui reste est perdu |
 
 #### Chemins de l'hôte
 
@@ -400,6 +410,9 @@ Utiliser l'URL `http://server:8080` (nom du service), pas `localhost`, qui dési
 
 **L'agent redémarre en boucle**
 Lire ses logs : `docker compose --profile agent logs agent`. `this machine is not paired` : aucun jeton n'est configuré. `pairing token invalid, expired or already used` : le jeton a plus de 15 minutes ou a déjà servi. Dans les deux cas, [appairer l'agent](#appairer-lagent) avec un nouveau jeton. Si le serveur est seulement injoignable, l'agent ne s'arrête pas : il réessaie avec un délai croissant, jusqu'à 60 secondes.
+
+**Les événements n'apparaissent pas dans la base**
+Lire les logs de l'agent. `cannot reach the server` : le serveur est arrêté ou l'URL est fausse. `token refused by the server` : l'agent a été révoqué ou la base a été effacée, l'[appairer à nouveau](#appairer-lagent). `rejected by the server` : l'événement est invalide, la raison est indiquée.
 
 **Aucun shell dans les conteneurs server/agent**
 C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug src/server/`.
