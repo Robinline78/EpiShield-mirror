@@ -57,7 +57,8 @@ impl Error for PairingError {}
 
 /// Agent token of this machine: the saved one, or a new one obtained with
 /// "pairing_token" on the first start. Waits for the server if it is
-/// unavailable. Once paired, the pairing token is ignored.
+/// unavailable. Once paired, the pairing token is only used if the server
+/// refuses the saved one.
 pub async fn load_or_pair(
     client: &ApiClient,
     store: &TokenStore,
@@ -65,11 +66,49 @@ pub async fn load_or_pair(
     host: &HostInfo,
 ) -> Result<String, PairingError> {
     if let Some(token) = store.load().map_err(PairingError::Unreadable)? {
-        println!("Pairing: agent token found, already paired");
-        return Ok(token);
+        return Ok(match pairing_token {
+            Some(pairing_token) => keep_or_replace(client, store, token, pairing_token, host).await,
+            None => {
+                println!("Pairing: agent token found, already paired");
+                token
+            }
+        });
     }
     let pairing_token = pairing_token.ok_or(PairingError::NoToken)?;
     pair_with_retry(client, store, pairing_token, host, FIRST_RETRY_DELAY).await
+}
+
+/// Pairs again if the server refuses the saved token, for instance after the
+/// machine was revoked. Tried only once, and never fails: this machine must
+/// stay monitored, and the saved token may be accepted again later.
+async fn keep_or_replace(
+    client: &ApiClient,
+    store: &TokenStore,
+    saved: String,
+    pairing_token: &str,
+    host: &HostInfo,
+) -> String {
+    match client.send_heartbeat(&saved, host).await {
+        Ok(()) => {
+            println!("Pairing: already paired, the pairing token is ignored");
+            return saved;
+        }
+        Err(ApiError::Unauthorized) => {
+            println!("Pairing: saved agent token refused by the server, pairing again");
+        }
+        Err(e) => {
+            eprintln!("Pairing: saved agent token kept without checking it: {e}");
+            return saved;
+        }
+    }
+
+    match pair(client, store, pairing_token, host).await {
+        Ok(token) => token,
+        Err(e) => {
+            eprintln!("Pairing: {e}. The saved agent token is kept");
+            saved
+        }
+    }
 }
 
 /// Only retries when the server is unavailable: a refused token stays refused.
@@ -124,7 +163,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::Path;
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    use wiremock::matchers::{header, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const AGENT_ID: &str = "0b8f8c1e-6c0e-4c3a-9d57-0f3f0a3f6b11";
 
@@ -215,14 +255,60 @@ mod tests {
         let server = MockServer::start().await;
         let client = ApiClient::new(&server.uri()).unwrap();
 
-        // With or without a pairing token still configured.
-        for pairing_token in [None, Some("one-time")] {
-            let token = load_or_pair(&client, &store, pairing_token, &host())
-                .await
-                .unwrap();
-            assert_eq!(token, "saved");
-        }
+        let token = load_or_pair(&client, &store, None, &host()).await.unwrap();
+        assert_eq!(token, "saved");
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// Starts with a saved token and a pairing token. "heartbeat" is the
+    /// answer to the saved token, "pair" the answer to the pairing token if
+    /// it must be used. Checks that the token returned is also the one saved.
+    async fn start_again(heartbeat: u16, pair: Option<ResponseTemplate>) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path());
+        store.save("saved").unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/agents/heartbeat"))
+            .and(header("Authorization", "Bearer saved"))
+            .respond_with(ResponseTemplate::new(heartbeat))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let pair_calls = u64::from(pair.is_some());
+        Mock::given(path("/api/v1/agents/pair"))
+            .respond_with(pair.unwrap_or_else(success))
+            .expect(pair_calls)
+            .mount(&server)
+            .await;
+
+        let client = ApiClient::new(&server.uri()).unwrap();
+        let token = load_or_pair(&client, &store, Some("one-time"), &host())
+            .await
+            .unwrap();
+        assert_eq!(store.load().unwrap(), Some(token.clone()));
+        token
+    }
+
+    #[tokio::test]
+    async fn refused_saved_token_is_replaced() {
+        assert_eq!(start_again(401, Some(success())).await, "new");
+    }
+
+    #[tokio::test]
+    async fn saved_token_is_kept_if_pairing_again_fails() {
+        // Tried only once, even if the server is unavailable.
+        for status in [401, 503] {
+            let pair = ResponseTemplate::new(status);
+            assert_eq!(start_again(401, Some(pair)).await, "saved");
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_token_is_not_used_unless_the_saved_one_is_refused() {
+        for heartbeat in [204, 503] {
+            assert_eq!(start_again(heartbeat, None).await, "saved");
+        }
     }
 
     #[tokio::test]
