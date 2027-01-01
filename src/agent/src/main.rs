@@ -22,6 +22,8 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::timeout;
 
+/// The server shows a machine as offline after 90 s without a heartbeat.
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(30);
 /// Room for bursts of events (e.g. a whole directory copied at once).
 const EVENT_QUEUE_SIZE: usize = 1024;
 /// Time left to send the last events when the agent stops. Shorter than the
@@ -90,7 +92,6 @@ async fn main() {
         _ = sigint.recv() => return println!("Ctrl+C received, agent stopped"),
         _ = sigterm.recv() => return println!("SIGTERM received, agent stopped"),
     };
-    // Will also authenticate the heartbeat (#13).
     let agent_token = match paired {
         Ok(token) => token,
         Err(e) => {
@@ -100,7 +101,11 @@ async fn main() {
     };
 
     // The heartbeat runs in its own task.
-    let mut hb = tokio::spawn(heartbeat::run(Duration::from_secs(30)));
+    let mut hb = tokio::spawn(heartbeat::run(
+        client.clone(),
+        agent_token.clone(),
+        HEARTBEAT_PERIOD,
+    ));
 
     // The probes send their events here.
     let (events_tx, events_rx) = mpsc::channel::<Event>(EVENT_QUEUE_SIZE);
