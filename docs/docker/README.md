@@ -224,12 +224,12 @@ docker compose --profile agent logs agent
 # Pairing: paired as agent d2736f53-…
 ```
 
-Le jeton d'agent est enregistré dans le volume `agent-cache` : les démarrages suivants n'ont plus besoin du jeton d'appairage, qui est alors ignoré. Pour appairer à nouveau l'agent de dev, arrêter l'agent, supprimer son volume, puis générer un nouveau jeton :
+Le jeton d'agent est enregistré dans le volume `agent-cache` : les démarrages suivants n'ont plus besoin du jeton d'appairage, qui est ignoré tant que le serveur accepte le jeton d'agent.
 
-```bash
-docker compose --profile agent rm -sf agent
-docker volume rm epishield-mirror_agent-cache    # préfixe : nom du dossier du projet
-```
+Si le jeton d'agent est refusé (agent révoqué, base effacée), générer un nouveau jeton d'appairage et relancer l'agent avec les deux dernières commandes ci-dessus (si la base a été effacée, recréer d'abord l'administrateur). Au démarrage, il tente **un seul** nouvel appairage :
+
+- s'il réussit, le nouveau jeton d'agent remplace l'ancien et le serveur crée un nouvel agent ;
+- sinon, l'agent garde son ancien jeton et reste en marche.
 
 Hors conteneur, `EPISHIELD_STATE_DIR` doit désigner un dossier accessible en écriture, par exemple `./state` dans `src/agent/.env` (dossier ignoré par Git).
 
@@ -266,7 +266,7 @@ L'agent n'écrit rien dans ses logs quand un envoi réussit, seulement les probl
 | Situation | Comportement |
 |---|---|
 | Serveur injoignable | Les événements restent en mémoire et sont renvoyés dans l'ordre. Nouvel essai après 2 s, puis de plus en plus espacé, jusqu'à 60 s |
-| Jeton d'agent refusé (`401`) | Les événements restent en mémoire, nouvel essai toutes les 5 minutes |
+| Jeton d'agent refusé (`401`) | Les événements restent en mémoire. Le heartbeat passe de 30 secondes à 5 minutes, et les événements partent dès qu'il est accepté |
 | File pleine (16 Mio, environ 50 000 événements) | Les plus anciens sont perdus, leur nombre est écrit dans les logs |
 | Arrêt de l'agent | Il a 5 secondes pour envoyer les derniers événements. Ce qui reste est perdu |
 
@@ -412,7 +412,7 @@ Utiliser l'URL `http://server:8080` (nom du service), pas `localhost`, qui dési
 Lire ses logs : `docker compose --profile agent logs agent`. `this machine is not paired` : aucun jeton n'est configuré. `pairing token invalid, expired or already used` : le jeton a plus de 15 minutes ou a déjà servi. Dans les deux cas, [appairer l'agent](#appairer-lagent) avec un nouveau jeton. Si le serveur est seulement injoignable, l'agent ne s'arrête pas : il réessaie avec un délai croissant, jusqu'à 60 secondes.
 
 **Les événements n'apparaissent pas dans la base**
-Lire les logs de l'agent. `cannot reach the server` : le serveur est arrêté ou l'URL est fausse. `token refused by the server` : l'agent a été révoqué ou la base a été effacée, l'[appairer à nouveau](#appairer-lagent). `rejected by the server` : l'événement est invalide, la raison est indiquée.
+Lire les logs de l'agent. `cannot reach the server` : le serveur est arrêté ou l'URL est fausse. `Agent token refused by the server` : l'agent a été révoqué ou la base a été effacée, l'[appairer à nouveau](#appairer-lagent). `rejected by the server` : l'événement est invalide, la raison est indiquée.
 
 **Aucun shell dans les conteneurs server/agent**
 C'est normal avec les images distroless. Pour déboguer, utiliser les logs ou construire temporairement l'étape `build` : `docker build --target build -t epishield-server-debug src/server/`.
