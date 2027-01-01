@@ -1,3 +1,4 @@
+mod agent_token;
 mod api;
 mod config;
 // Some kinds of events are not reported by any probe yet.
@@ -11,6 +12,7 @@ mod sender;
 mod token_store;
 mod usb;
 
+use agent_token::AgentToken;
 use api::ApiClient;
 use event::Event;
 use host::HostInfo;
@@ -22,8 +24,6 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::timeout;
 
-/// The server shows a machine as offline after 90 s without a heartbeat.
-const HEARTBEAT_PERIOD: Duration = Duration::from_secs(30);
 /// Room for bursts of events (e.g. a whole directory copied at once).
 const EVENT_QUEUE_SIZE: usize = 1024;
 /// Time left to send the last events when the agent stops. Shorter than the
@@ -93,7 +93,7 @@ async fn main() {
         _ = sigterm.recv() => return println!("SIGTERM received, agent stopped"),
     };
     let agent_token = match paired {
-        Ok(token) => token,
+        Ok(token) => Arc::new(AgentToken::new(token)),
         Err(e) => {
             eprintln!("Pairing: {e}");
             std::process::exit(1);
@@ -101,11 +101,7 @@ async fn main() {
     };
 
     // The heartbeat runs in its own task.
-    let mut hb = tokio::spawn(heartbeat::run(
-        client.clone(),
-        agent_token.clone(),
-        HEARTBEAT_PERIOD,
-    ));
+    let mut hb = tokio::spawn(heartbeat::run(client.clone(), agent_token.clone()));
 
     // The probes send their events here.
     let (events_tx, events_rx) = mpsc::channel::<Event>(EVENT_QUEUE_SIZE);
