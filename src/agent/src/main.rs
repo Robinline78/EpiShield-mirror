@@ -1,29 +1,32 @@
 mod api;
 mod config;
-// Not used yet: the probes (#9, #10) and the sender (#12) will build and send events.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the probes and the sender")
-)]
+// Some kinds of events are not reported by any probe yet.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the next probes"))]
 mod event;
 mod fim;
 mod heartbeat;
 mod host;
 mod pairing;
+mod sender;
 mod token_store;
 mod usb;
 
 use api::ApiClient;
 use event::Event;
 use host::HostInfo;
+use std::sync::Arc;
 use std::time::Duration;
 use token_store::TokenStore;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
+use tokio::time::timeout;
 
 /// Room for bursts of events (e.g. a whole directory copied at once).
 const EVENT_QUEUE_SIZE: usize = 1024;
+/// Time left to send the last events when the agent stops. Shorter than the
+/// 10 s Docker waits before killing a container.
+const LAST_EVENTS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Waits for an optional task: never completes if the task was not started.
 async fn wait_for(task: &mut Option<JoinHandle<()>>) -> Result<(), JoinError> {
@@ -66,7 +69,7 @@ async fn main() {
     }
 
     let client = match ApiClient::new(&config.server_url) {
-        Ok(client) => client,
+        Ok(client) => Arc::new(client),
         Err(e) => {
             eprintln!("Cannot create the HTTP client: {e}");
             std::process::exit(1);
@@ -87,8 +90,8 @@ async fn main() {
         _ = sigint.recv() => return println!("Ctrl+C received, agent stopped"),
         _ = sigterm.recv() => return println!("SIGTERM received, agent stopped"),
     };
-    // Will authenticate the heartbeat (#13) and the events (#12).
-    let _agent_token = match paired {
+    // Will also authenticate the heartbeat (#13).
+    let agent_token = match paired {
         Ok(token) => token,
         Err(e) => {
             eprintln!("Pairing: {e}");
@@ -100,7 +103,8 @@ async fn main() {
     let mut hb = tokio::spawn(heartbeat::run(Duration::from_secs(30)));
 
     // The probes send their events here.
-    let (events_tx, mut events_rx) = mpsc::channel::<Event>(EVENT_QUEUE_SIZE);
+    let (events_tx, events_rx) = mpsc::channel::<Event>(EVENT_QUEUE_SIZE);
+    let mut sender = sender::spawn(client, agent_token, events_rx);
 
     let mut fim = match fim::spawn(
         &config.watch_paths,
@@ -122,40 +126,33 @@ async fn main() {
         }
     };
 
-    // Only the probes hold a sender: the channel closes if they all stop.
+    // Only the probes can send events: the channel closes when they all stop.
     drop(events_tx);
 
-    // Until the sender (#12) exists, events are printed as JSON.
-    let printer = tokio::spawn(async move {
-        while let Some(event) = events_rx.recv().await {
-            match serde_json::to_string(&event) {
-                Ok(json) => println!("event: {json}"),
-                Err(e) => eprintln!("cannot serialize event: {e}"),
-            }
-        }
-    });
-
-    tokio::select! {
-        _ = sigint.recv() => println!("Ctrl+C received, agent stopped"),
-        _ = sigterm.recv() => println!("SIGTERM received, agent stopped"),
-        res = &mut hb => {
-            eprintln!("Heartbeat stopped unexpectedly: {res:?}");
-            std::process::exit(1);
-        }
-        res = wait_for(&mut fim) => {
-            eprintln!("FIM probe stopped unexpectedly: {res:?}");
-            std::process::exit(1);
-        }
-        res = &mut usb => {
-            eprintln!("USB probe stopped unexpectedly: {res:?}");
-            std::process::exit(1);
-        }
+    let failure = tokio::select! {
+        _ = sigint.recv() => { println!("Ctrl+C received, stopping"); None }
+        _ = sigterm.recv() => { println!("SIGTERM received, stopping"); None }
+        res = &mut hb => Some(("Heartbeat", res)),
+        res = wait_for(&mut fim) => Some(("FIM probe", res)),
+        res = &mut usb => Some(("USB probe", res)),
+        res = &mut sender => Some(("Event sender", res)),
+    };
+    if let Some((task, res)) = &failure {
+        eprintln!("{task} stopped unexpectedly: {res:?}");
     }
 
+    // Without the probes, the sender ends as soon as everything is sent.
     hb.abort();
     if let Some(fim) = fim {
         fim.abort();
     }
     usb.abort();
-    printer.abort();
+    if !sender.is_finished() && timeout(LAST_EVENTS_TIMEOUT, sender).await.is_err() {
+        eprintln!("Events: the last ones could not be sent and are lost");
+    }
+
+    println!("Agent stopped");
+    if failure.is_some() {
+        std::process::exit(1);
+    }
 }
